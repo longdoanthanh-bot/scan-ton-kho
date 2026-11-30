@@ -78,7 +78,7 @@
   let activeRecordCustomerFilter = 'ALL';
   let customerProdListExpanded = false;
 
-  const APP_CACHE_VERSION = 'scan-ton-kho-v37';
+  const APP_CACHE_VERSION = 'scan-ton-kho-v38';
   const STORAGE_APP_VERSION = 'scan_ton_app_ver_v1';
   const STORAGE_SCAN_FLOW_MODE = 'scan_ton_flow_mode_v1';
   const STORAGE_CUSTOMER_PLANS = 'scan_ton_customer_plans_v1';
@@ -430,6 +430,7 @@
 
     renderAll();
     registerAndAutoUpdateServiceWorker();
+    fetchCustomerPlansDirectlyFromSheet();
 
     window.addEventListener('online', function () {
       updateOfflineBannerUI();
@@ -3176,41 +3177,124 @@
     } catch (e) {}
   }
 
-  // Đánh giá tiến độ định mức đặt hàng cho (Tên khách + Mã hàng) hoặc (Tổng khách nếu Mã hàng bỏ trống)
+  function parseCsvRowSimple(line) {
+    const out = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (inQuotes) {
+        if (ch === '"' && line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          cur += ch;
+        }
+      } else {
+        if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === ',') {
+          out.push(cur);
+          cur = '';
+        } else {
+          cur += ch;
+        }
+      }
+    }
+    out.push(cur);
+    return out;
+  }
+
+  // Đọc trực tiếp trang Ke_Hoach_Khach từ Google Sheet (KHÔNG cần cập nhật lại Apps Script!)
+  async function fetchCustomerPlansDirectlyFromSheet() {
+    if (!navigator.onLine) return;
+    try {
+      const viewUrl = String(settings.sheetViewUrl || DEFAULT_SHEET_VIEW_URL || '');
+      const m = /\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/.exec(viewUrl);
+      const sheetId = m ? m[1] : '1jmwE8LBV4XroBIKVohHFDXwWjEhDwSHZnUb-ziLrDgk';
+      const csvUrl = 'https://docs.google.com/spreadsheets/d/' + sheetId + '/gviz/tq?tqx=out:csv&sheet=Ke_Hoach_Khach&_t=' + Date.now();
+      const resp = await fetch(csvUrl, { method: 'GET', cache: 'no-store' });
+      if (!resp.ok) return;
+      const csvText = await resp.text();
+      if (!csvText || csvText.trim().indexOf('<!DOCTYPE') === 0) return;
+      const lines = csvText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+      if (lines.length <= 1) {
+        updateCustomerPlansFromServer([]);
+        return;
+      }
+      const plans = [];
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        const cols = parseCsvRowSimple(line);
+        const customer = cleanCustomerBarcode(cols[0] || '');
+        const productCode = String(cols[1] || '').trim();
+        const targetKg = parseFloat(String(cols[2] || '').replace(/,/g, '').trim());
+        const rawPct = String(cols[3] || '').replace(/[% ,]/g, '').trim();
+        const rawExtraKg = String(cols[4] || '').replace(/,/g, '').trim();
+        if (!customer || !productCode || isNaN(targetKg) || targetKg <= 0) continue;
+        plans.push({
+          customer: customer,
+          productCode: productCode,
+          targetKg: Math.round(targetKg * 1000) / 1000,
+          allowOverPct: (rawPct !== '' && !isNaN(parseFloat(rawPct))) ? Math.max(0, parseFloat(rawPct)) : null,
+          allowOverKg: (rawExtraKg !== '' && !isNaN(parseFloat(rawExtraKg))) ? Math.max(0, parseFloat(rawExtraKg)) : null
+        });
+      }
+      updateCustomerPlansFromServer(plans);
+      renderLatestCard(false);
+    } catch (e) {}
+  }
+
+  // Đánh giá tiến độ định mức đặt hàng BẮT BUỘC theo (Tên khách + Mã hàng SKU)
+  // Nếu khách có đơn đặt trước nhưng quét nhầm SKU không nằm trong đơn -> trả về state = 'wrong_sku' (cảnh báo đỏ)
   function evaluateCustomerPlanStatus(customerName, productCode) {
     const custNorm = cleanCustomerBarcode(customerName).toLowerCase();
     if (!custNorm || !Array.isArray(customerPlans) || customerPlans.length === 0) return null;
     const codeNorm = String(productCode || '').trim().toLowerCase();
 
+    let customerHasAnyPlan = false;
     let matchedPlan = null;
-    // Ưu tiên 1: Khớp đúng Khách + Mã hàng (SKU)
-    if (codeNorm) {
-      for (let i = 0; i < customerPlans.length; i++) {
-        const p = customerPlans[i];
-        if (cleanCustomerBarcode(p.customer).toLowerCase() === custNorm && String(p.productCode || '').trim().toLowerCase() === codeNorm) {
+    for (let i = 0; i < customerPlans.length; i++) {
+      const p = customerPlans[i];
+      const pCode = String(p.productCode || '').trim().toLowerCase();
+      if (!pCode) continue; // Bắt buộc phải có SKU
+      if (cleanCustomerBarcode(p.customer).toLowerCase() === custNorm) {
+        customerHasAnyPlan = true;
+        if (codeNorm && pCode === codeNorm) {
           matchedPlan = p;
           break;
         }
       }
     }
-    // Ưu tiên 2: Khớp theo Tổng cả Khách (cột Mã hàng để trống)
-    if (!matchedPlan) {
-      for (let i = 0; i < customerPlans.length; i++) {
-        const p = customerPlans[i];
-        if (cleanCustomerBarcode(p.customer).toLowerCase() === custNorm && String(p.productCode || '').trim() === '') {
-          matchedPlan = p;
-          break;
-        }
-      }
-    }
-    if (!matchedPlan || !(matchedPlan.targetKg > 0)) return null;
 
-    const isSkuPlan = Boolean(String(matchedPlan.productCode || '').trim());
+    if (!customerHasAnyPlan) return null;
+
+    if (!matchedPlan) {
+      if (!codeNorm) return null;
+      return {
+        plan: { customer: customerName, productCode: productCode, targetKg: 0 },
+        isSkuPlan: true,
+        actualGrams: 0,
+        targetGrams: 0,
+        maxAllowedGrams: 0,
+        diffGrams: 0,
+        diffPct: 0,
+        fillPct: 100,
+        state: 'wrong_sku'
+      };
+    }
+
+    if (!(matchedPlan.targetKg > 0)) return null;
+
+    const isSkuPlan = true;
     let actualGrams = 0;
     for (let i = 0; i < records.length; i++) {
       const r = records[i];
       if (cleanCustomerBarcode(r.customerBarcode).toLowerCase() !== custNorm) continue;
-      if (isSkuPlan && String(r.productCode || '').trim().toLowerCase() !== codeNorm) continue;
+      if (String(r.productCode || '').trim().toLowerCase() !== codeNorm) continue;
       actualGrams += Math.round(Number(r.grams) || 0);
     }
 
@@ -3284,7 +3368,14 @@
     strip.style.display = 'block';
     fillEl.style.width = st.fillPct + '%';
 
-    if (st.state === 'over') {
+    if (st.state === 'wrong_sku') {
+      strip.className = 'plan-progress-strip state-over';
+      txtEl.textContent = '⚠️ SAI MÃ HÀNG: Mã ' + st.plan.productCode + ' KHÔNG có trong đơn đặt của ' + st.plan.customer + '!';
+      if (undoBtn && latestRec) {
+        undoBtn.style.display = 'inline-block';
+        undoBtn.onclick = function () { deleteRecordById(latestRec.id); };
+      }
+    } else if (st.state === 'over') {
       strip.className = 'plan-progress-strip state-over';
       txtEl.textContent = '⚠️ VƯỢT ĐỊNH MỨC (' + labelScope + '): ' + actualStr + ' / ' + targetStr + ' Kg (+' + st.diffPct.toFixed(1) + '% / +' + formatKg(st.diffGrams) + ' Kg)';
       if (undoBtn && latestRec) {
@@ -5530,7 +5621,7 @@
               renderAll(true);
               flushSyncQueue(false);
               const planSt = evaluateCustomerPlanStatus(r.customerBarcode, r.productCode);
-              if (dupCheck.isDup || (planSt && planSt.state === 'over')) {
+              if (dupCheck.isDup || (planSt && (planSt.state === 'over' || planSt.state === 'wrong_sku'))) {
                 playBeep('warn');
                 setTimeout(function () { playBeep('warn'); }, 220);
                 vibrateDevice([120, 60, 120]);
@@ -6861,6 +6952,8 @@
 
       if (Array.isArray(data.customerPlans)) {
         updateCustomerPlansFromServer(data.customerPlans);
+      } else {
+        fetchCustomerPlansDirectlyFromSheet();
       }
       if (Array.isArray(data.records)) {
         applyAuthoritativeSheetRecords(data.records, Boolean(isManualClick));
@@ -7188,12 +7281,14 @@
           renderAll(true);
           flushSyncQueue(false);
           const planStPda = evaluateCustomerPlanStatus(r.customerBarcode, r.productCode);
-          if (dupCheck.isDup || (planStPda && planStPda.state === 'over')) {
+          if (dupCheck.isDup || (planStPda && (planStPda.state === 'over' || planStPda.state === 'wrong_sku'))) {
             playBeep('warn');
             setTimeout(function () { playBeep('warn'); }, 220);
             vibrateDevice([120, 60, 120]);
             if (dupCheck.isDup) {
               showBanner('error', '⚠️ CẢNH BÁO TRÙNG MÃ + SỐ KÝ (x' + dupCheck.count + '): ' + (r.productName || ('Mã ' + r.productCode)) + ' — ' + formatKg(r.grams) + ' Kg!');
+            } else if (planStPda.state === 'wrong_sku') {
+              showBanner('error', '⚠️ SAI MÃ HÀNG: Mã ' + r.productCode + ' KHÔNG có trong đơn đặt của ' + r.customerBarcode + '!');
             } else {
               showBanner('error', '⚠️ VƯỢT ĐỊNH MỨC KHÁCH ' + r.customerBarcode + ': ' + formatKg(planStPda.actualGrams) + ' / ' + formatKg(planStPda.targetGrams) + ' Kg (+' + planStPda.diffPct.toFixed(1) + '%)!');
             }
