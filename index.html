@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./icon-192.svg">
   <link rel="apple-touch-icon" href="./icon-192.svg">
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=35">
+  <link rel="stylesheet" href="./styles.css?v=36">
 </head>
 <body>
 
@@ -243,7 +243,9 @@
           </div>
         </div>
         <div id="customerFilterBar" class="customer-filter-bar" style="display:none;"></div>
-        <input type="search" id="searchHistoryInput" class="search-input" placeholder="🔍 Tìm theo Barcode KH, Mã SP, Tên SP, NSX/HSD (12/11/2026) hoặc Mã vạch...">
+        <!-- Khối thống kê SKU & số Pack đã scan (Chế độ Khách + SP và lọc theo khách) -->
+        <div id="historySkuPackStats" class="history-sku-pack-box" style="display:none;"></div>
+        <input type="search" id="searchHistoryInput" class="search-input" placeholder="🔍 Tìm theo Tên khách, Mã hàng, Tên hàng hoặc Mã vạch...">
         <div id="fullScansList" class="scan-list"></div>
       </section>
     </div>
@@ -312,7 +314,7 @@
         <div class="settings-hero-top">
           <div>
             <div class="brand-title">📦 QUÉT TỒN KHO TEM MÃ VẠCH</div>
-            <div class="brand-sub">Bản v35 Giữ Tên Khách Nhiều SP + Chế Độ Chỉ Quét SP Liên Tục</div>
+            <div class="brand-sub">Bản v36 Thống Kê SKU &amp; Pack Trong Tab Đã Quét (Khách + SP)</div>
           </div>
           <button type="button" id="btnOpenSheetModal" class="sync-pill" title="Cài đặt hoặc đồng bộ Google Sheet">
             <span id="syncStatusDot" class="sync-dot"></span>
@@ -521,7 +523,7 @@
   <!-- Bộ giải mã mã vạch 1D siêu tốc nạp cục bộ (đã gỡ bỏ hoàn toàn OCR NSX/HSD cho nhẹ và nhanh tức thì) -->
   <script src="./vendor/zxing_wasm_reader.js?v=20"></script>
   <script src="./catalog.js?v=20"></script>
-  <script src="./apps_script_embed.js?v=35"></script>
-  <script src="./app.js?v=35"></script>
+  <script src="./apps_script_embed.js?v=36"></script>
+  <script src="./app.js?v=36"></script>
 </body>
 </html>

@@ -2308,3 +2308,124 @@ html, body {
   color: #b45309;
   border-color: #fcd34d;
 }
+
+/* ==================== THỐNG KÊ SKU & PACK TRONG TAB ĐÃ QUÉT v36 ==================== */
+.history-sku-pack-box {
+  background: #f8fafc;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 11px;
+  padding: 9px 10px;
+  margin-bottom: 10px;
+}
+
+.hsp-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.hsp-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #0f2942;
+}
+
+.hsp-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hsp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.hsp-pill.sku {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.hsp-pill.pack {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.hsp-pill.kg {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.hsp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.hsp-group-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #0369a1;
+  background: #e0f2fe;
+  padding: 3px 8px;
+  border-radius: 6px;
+  margin-top: 4px;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.hsp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+
+.hsp-row-left {
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #0f172a;
+}
+
+.hsp-row-right {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hsp-pack-tag {
+  background: #fef3c7;
+  color: #92400e;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11.5px;
+}
+
+.hsp-kg-val {
+  font-weight: 800;
+  color: #15803d;
+  font-size: 12px;
+}

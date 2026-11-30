@@ -77,7 +77,7 @@
   let activeRecordCustomerFilter = 'ALL';
   let customerProdListExpanded = false;
 
-  const APP_CACHE_VERSION = 'scan-ton-kho-v35';
+  const APP_CACHE_VERSION = 'scan-ton-kho-v36';
   const STORAGE_APP_VERSION = 'scan_ton_app_ver_v1';
   const STORAGE_SCAN_FLOW_MODE = 'scan_ton_flow_mode_v1';
 
@@ -3328,6 +3328,120 @@
     bar.innerHTML = pills.join('');
   }
 
+  function renderHistorySkuPackStatsUI(filteredItems) {
+    const box = document.getElementById('historySkuPackStats');
+    if (!box) return;
+    if (!filteredItems || filteredItems.length === 0) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+
+    const skuSet = {};
+    let totalPacks = 0;
+    let totalGrams = 0;
+
+    // Nhóm theo Khách hàng -> SKU khi ở chế độ Khách + SP (và đang xem Tất cả), hoặc gom theo SKU khi đang lọc 1 khách / Chỉ quét SP
+    const groupByCustomer = (scanFlowMode === 'cust_prod' && activeRecordCustomerFilter === 'ALL');
+    const byCust = {};
+    const flatSku = {};
+
+    for (let i = 0; i < filteredItems.length; i++) {
+      const r = filteredItems[i].rec;
+      const code = String(r.productCode || '—').trim() || '—';
+      const name = String(r.productName || '—').trim() || '—';
+      const grams = Math.round(Number(r.grams) || 0);
+      const cust = cleanCustomerBarcode(r.customerBarcode) || '—';
+
+      skuSet[code] = true;
+      totalPacks += 1;
+      totalGrams += grams;
+
+      if (groupByCustomer) {
+        if (!byCust[cust]) {
+          byCust[cust] = { cust: cust, packs: 0, grams: 0, skus: {} };
+        }
+        byCust[cust].packs += 1;
+        byCust[cust].grams += grams;
+        if (!byCust[cust].skus[code]) {
+          byCust[cust].skus[code] = { code: code, name: name, packs: 0, grams: 0 };
+        }
+        byCust[cust].skus[code].packs += 1;
+        byCust[cust].skus[code].grams += grams;
+      } else {
+        if (!flatSku[code]) {
+          flatSku[code] = { code: code, name: name, packs: 0, grams: 0 };
+        }
+        flatSku[code].packs += 1;
+        flatSku[code].grams += grams;
+      }
+    }
+
+    const totalSkus = Object.keys(skuSet).length;
+    const scopeLabel = activeRecordCustomerFilter === 'ALL'
+      ? (scanFlowMode === 'cust_prod' ? '📊 Thống kê Khách + SP' : '📊 Thống kê theo SKU')
+      : (activeRecordCustomerFilter === '__EMPTY__'
+          ? '📊 Khách: Chưa gán (—)'
+          : ('📊 Khách: ' + escapeHtml(activeRecordCustomerFilter)));
+
+    let rowsHtml = '';
+    if (groupByCustomer) {
+      const custList = Object.keys(byCust).map(function (k) { return byCust[k]; });
+      custList.sort(function (a, b) {
+        if (a.cust === '—' && b.cust !== '—') return 1;
+        if (b.cust === '—' && a.cust !== '—') return -1;
+        return b.packs - a.packs;
+      });
+      for (let c = 0; c < custList.length; c++) {
+        const cg = custList[c];
+        const skuArr = Object.keys(cg.skus).map(function (k) { return cg.skus[k]; })
+          .sort(function (a, b) { return b.packs - a.packs; });
+        rowsHtml +=
+          '<div class="hsp-group-title">' +
+            '<span>👤 ' + escapeHtml(cg.cust === '—' ? 'Chưa gán khách (—)' : cg.cust) + '</span>' +
+            '<span>' + skuArr.length + ' SKU • ' + cg.packs + ' pack • ' + formatKg(cg.grams) + ' Kg</span>' +
+          '</div>';
+        for (let s = 0; s < skuArr.length; s++) {
+          const sk = skuArr[s];
+          rowsHtml +=
+            '<div class="hsp-row">' +
+              '<div class="hsp-row-left"><strong>' + escapeHtml(sk.code) + '</strong> — ' + escapeHtml(sk.name) + '</div>' +
+              '<div class="hsp-row-right">' +
+                '<span class="hsp-pack-tag">' + sk.packs + ' pack</span>' +
+                '<span class="hsp-kg-val">' + formatKg(sk.grams) + ' Kg</span>' +
+              '</div>' +
+            '</div>';
+        }
+      }
+    } else {
+      const skuArr = Object.keys(flatSku).map(function (k) { return flatSku[k]; })
+        .sort(function (a, b) { return b.packs - a.packs; });
+      for (let s = 0; s < skuArr.length; s++) {
+        const sk = skuArr[s];
+        rowsHtml +=
+          '<div class="hsp-row">' +
+            '<div class="hsp-row-left"><strong>' + escapeHtml(sk.code) + '</strong> — ' + escapeHtml(sk.name) + '</div>' +
+            '<div class="hsp-row-right">' +
+              '<span class="hsp-pack-tag">' + sk.packs + ' pack</span>' +
+              '<span class="hsp-kg-val">' + formatKg(sk.grams) + ' Kg</span>' +
+            '</div>' +
+          '</div>';
+      }
+    }
+
+    box.innerHTML =
+      '<div class="hsp-summary-head">' +
+        '<div class="hsp-title">' + scopeLabel + '</div>' +
+        '<div class="hsp-pills">' +
+          '<span class="hsp-pill sku">' + totalSkus + ' SKU</span>' +
+          '<span class="hsp-pill pack">' + totalPacks + ' pack</span>' +
+          '<span class="hsp-pill kg">' + formatKg(totalGrams) + ' Kg</span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="hsp-list">' + rowsHtml + '</div>';
+    box.style.display = 'block';
+  }
+
   function renderScanLists() {
     const m = computeMetrics();
     renderCustomerFilterBarUI(m);
@@ -3370,6 +3484,8 @@
         String(r.note || '').toLowerCase().indexOf(query) !== -1
       );
     });
+
+    renderHistorySkuPackStatsUI(filtered);
 
     if (filtered.length === 0) {
       fullContainer.innerHTML = '<div style="text-align:center;color:#64748b;padding:18px;font-size:13.5px;">Không tìm thấy dòng quét nào phù hợp' + (activeRecordCustomerFilter !== 'ALL' ? ' cho khách hàng này.' : '.') + '</div>';
@@ -5086,6 +5202,7 @@
     scanFlowMode = (mode === 'prod_only') ? 'prod_only' : 'cust_prod';
     try { localStorage.setItem(STORAGE_SCAN_FLOW_MODE, scanFlowMode); } catch (e) {}
     applyScanFlowModeUI(true);
+    renderScanLists();
   }
 
   // Xử lý thông minh khi scan Tên khách (Lần đầu: giữ khách xuyên suốt | Scan lại cùng tên khách: đánh dấu chốt sau SP cuối | Scan khách mới: đổi sang khách mới)

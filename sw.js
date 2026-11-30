@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scan-ton-kho-v35';
+const CACHE_NAME = 'scan-ton-kho-v36';
 const CORE_ASSETS = [
   './',
   './index.html',
