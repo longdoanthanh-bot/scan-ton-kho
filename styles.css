@@ -2429,3 +2429,76 @@ html, body {
   color: #15803d;
   font-size: 12px;
 }
+
+/* ==================== TIẾN ĐỘ & CẢNH BÁO ĐỊNH MỨC KHÁCH HÀNG v37 ==================== */
+.plan-progress-strip {
+  margin-top: 8px;
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  font-weight: 800;
+  border: 1.5px solid #93c5fd;
+  background: #eff6ff;
+  color: #1e3a8a;
+}
+
+.plan-progress-strip.state-ok {
+  border-color: #22c55e;
+  background: #dcfce7;
+  color: #14532d;
+}
+
+.plan-progress-strip.state-over {
+  border-color: #dc2626;
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.plan-prog-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  line-height: 1.35;
+}
+
+.plan-undo-btn {
+  flex-shrink: 0;
+  border: 1.5px solid #ffffff;
+  background: #991b1b;
+  color: #ffffff;
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.plan-bar-track {
+  width: 100%;
+  height: 6px;
+  background: rgba(15, 23, 42, 0.14);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.plan-progress-strip.state-over .plan-bar-track {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.plan-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: #0284c7;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.plan-progress-strip.state-ok .plan-bar-fill {
+  background: #16a34a;
+}
+
+.plan-progress-strip.state-over .plan-bar-fill {
+  background: #fef08a;
+}

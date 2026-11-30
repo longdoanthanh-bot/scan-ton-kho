@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./icon-192.svg">
   <link rel="apple-touch-icon" href="./icon-192.svg">
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=36">
+  <link rel="stylesheet" href="./styles.css?v=37">
 </head>
 <body>
 
@@ -100,6 +100,14 @@
           <div id="dupAlertStrip" class="dup-alert-strip" style="display:none;">
             <span id="dupAlertStripText">⚠️ CẢNH BÁO TRÙNG MÃ + SỐ KÝ!</span>
             <button type="button" id="btnUndoDupScan" class="dup-undo-btn">🗑️ Hủy dòng trùng</button>
+          </div>
+          <!-- Dải tiến độ & cảnh báo định mức đặt hàng theo Khách (ẩn khi khách không cài định mức trong Ke_Hoach_Khach) -->
+          <div id="planProgressStrip" class="plan-progress-strip" style="display:none;">
+            <div class="plan-prog-top">
+              <span id="planProgressText">—</span>
+              <button type="button" id="btnUndoOverPlan" class="plan-undo-btn" style="display:none;">🗑️ Hủy túi vừa quét</button>
+            </div>
+            <div class="plan-bar-track"><div id="planBarFill" class="plan-bar-fill"></div></div>
           </div>
         </section>
 
@@ -314,7 +322,7 @@
         <div class="settings-hero-top">
           <div>
             <div class="brand-title">📦 QUÉT TỒN KHO TEM MÃ VẠCH</div>
-            <div class="brand-sub">Bản v36 Thống Kê SKU &amp; Pack Trong Tab Đã Quét (Khách + SP)</div>
+            <div class="brand-sub">Bản v37 Định Mức Đặt Hàng Theo Khách (Ke_Hoach_Khach) + Cảnh Báo Vượt % / Kg</div>
           </div>
           <button type="button" id="btnOpenSheetModal" class="sync-pill" title="Cài đặt hoặc đồng bộ Google Sheet">
             <span id="syncStatusDot" class="sync-dot"></span>
@@ -523,7 +531,7 @@
   <!-- Bộ giải mã mã vạch 1D siêu tốc nạp cục bộ (đã gỡ bỏ hoàn toàn OCR NSX/HSD cho nhẹ và nhanh tức thì) -->
   <script src="./vendor/zxing_wasm_reader.js?v=20"></script>
   <script src="./catalog.js?v=20"></script>
-  <script src="./apps_script_embed.js?v=36"></script>
-  <script src="./app.js?v=36"></script>
+  <script src="./apps_script_embed.js?v=37"></script>
+  <script src="./app.js?v=37"></script>
 </body>
 </html>

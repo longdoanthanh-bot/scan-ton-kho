@@ -14,8 +14,9 @@ const TARGET_SPREADSHEET_ID = '1jmwE8LBV4XroBIKVohHFDXwWjEhDwSHZnUb-ziLrDgk';
 const SHEET_CHI_TIET = 'Du_Lieu_Scan';
 const SHEET_TONG_HOP = 'Tong_Hop_Moi';
 const SHEET_DANH_MUC = 'Danh_Muc_SP';
+const SHEET_KE_HOACH = 'Ke_Hoach_Khach';
 const APP_ONLINE_URL = 'https://longdoanthanh-bot.github.io/scan-ton-kho/';
-const SCRIPT_VERSION = 'v14_dup_warning_6_fields';
+const SCRIPT_VERSION = 'v15_customer_plan_alert';
 
 function getTargetSpreadsheet() {
   try {
@@ -136,6 +137,7 @@ function doGet(e) {
         sheetUrl: ss.getUrl(),
         records: recs,
         catalog: includeCat ? readCatalogRecords(ss) : undefined,
+        customerPlans: readCustomerPlans(ss),
         serverTime: formatDateTimeVN(new Date())
       });
     }
@@ -208,6 +210,7 @@ function doPost(e) {
         version: SCRIPT_VERSION,
         summary: summary,
         records: finalRecords,
+        customerPlans: readCustomerPlans(ss),
         sheetUrl: ss.getUrl()
       });
     }
@@ -225,6 +228,7 @@ function doPost(e) {
         version: SCRIPT_VERSION,
         summary: summary,
         records: finalRecords,
+        customerPlans: readCustomerPlans(ss),
         sheetUrl: ss.getUrl()
       });
     }
@@ -303,6 +307,24 @@ function ensureSheetsExist(ss) {
     shCat.setColumnWidth(4, 150);
   }
 
+  let shPlan = ss.getSheetByName(SHEET_KE_HOACH);
+  if (!shPlan) shPlan = ss.insertSheet(SHEET_KE_HOACH);
+  if (shPlan.getLastRow() === 0) {
+    shPlan.getRange(1, 1, 1, 5).setValues([[
+      'Tên khách',
+      'Mã hàng (để trống nếu tính tổng khách)',
+      'Số ký đặt (Kg)',
+      'Cho vượt (%)',
+      'Cho vượt (Kg)'
+    ]]).setBackground('#1B365D').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    shPlan.setFrozenRows(1);
+    shPlan.setColumnWidth(1, 190);
+    shPlan.setColumnWidth(2, 230);
+    shPlan.setColumnWidth(3, 130);
+    shPlan.setColumnWidth(4, 120);
+    shPlan.setColumnWidth(5, 120);
+  }
+
   if (shDetail.getLastRow() === 0) {
     formatDetailHeader(shDetail);
   } else {
@@ -323,6 +345,34 @@ function ensureSheetsExist(ss) {
       rebuildTotalsAndSummaryInternal(ss);
     }
   }
+}
+
+function readCustomerPlans(ss) {
+  const sh = ss.getSheetByName(SHEET_KE_HOACH);
+  if (!sh) return [];
+  const lastRow = sh.getLastRow();
+  if (lastRow <= 1) return [];
+  const values = sh.getRange(2, 1, lastRow - 1, 5).getDisplayValues();
+  const plans = [];
+  for (let i = 0; i < values.length; i++) {
+    const row = values[i];
+    const customer = cleanCustomerField(row[0]);
+    const productCode = String(row[1] || '').trim();
+    const targetKg = parseFloat(String(row[2] || '').replace(/,/g, '').trim());
+    const rawPct = String(row[3] || '').replace(/[% ,]/g, '').trim();
+    const rawExtraKg = String(row[4] || '').replace(/,/g, '').trim();
+    if (!customer || isNaN(targetKg) || targetKg <= 0) continue;
+    const allowOverPct = rawPct !== '' && !isNaN(parseFloat(rawPct)) ? Math.max(0, parseFloat(rawPct)) : null;
+    const allowOverKg = rawExtraKg !== '' && !isNaN(parseFloat(rawExtraKg)) ? Math.max(0, parseFloat(rawExtraKg)) : null;
+    plans.push({
+      customer: customer,
+      productCode: productCode,
+      targetKg: Math.round(targetKg * 1000) / 1000,
+      allowOverPct: allowOverPct,
+      allowOverKg: allowOverKg
+    });
+  }
+  return plans;
 }
 
 function readLegacy9ColRecords(sh) {

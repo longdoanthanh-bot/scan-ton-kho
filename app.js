@@ -74,12 +74,14 @@
   let customerScanArmed = false;
   let scanFlowMode = 'cust_prod'; // 'cust_prod' (Khách + SP giữ tên khách) | 'prod_only' (Chỉ quét SP liên tục)
   let closingCustomerOnNextProduct = false;
+  let customerPlans = [];
   let activeRecordCustomerFilter = 'ALL';
   let customerProdListExpanded = false;
 
-  const APP_CACHE_VERSION = 'scan-ton-kho-v36';
+  const APP_CACHE_VERSION = 'scan-ton-kho-v37';
   const STORAGE_APP_VERSION = 'scan_ton_app_ver_v1';
   const STORAGE_SCAN_FLOW_MODE = 'scan_ton_flow_mode_v1';
+  const STORAGE_CUSTOMER_PLANS = 'scan_ton_customer_plans_v1';
 
   // 1-Tap Still-Photo Camera, ImageCapture, Batch Upload & Offline OCR state
   let wasmReadyPromise = null;
@@ -399,6 +401,12 @@
     syncCustomerScanBarUI();
     updateOfflineBannerUI();
     refreshSettingsSheetLinkUI();
+
+    // Khôi phục kế hoạch định mức khách hàng từ bộ nhớ máy (dùng được cả khi mất mạng)
+    try {
+      const savedPlans = JSON.parse(localStorage.getItem(STORAGE_CUSTOMER_PLANS) || '[]');
+      if (Array.isArray(savedPlans)) customerPlans = savedPlans;
+    } catch (e) {}
 
     // Khôi phục chế độ quét (Khách + SP hoặc Chỉ quét SP liên tục)
     try {
@@ -3160,6 +3168,141 @@
     updateSyncBadge();
   }
 
+  function updateCustomerPlansFromServer(plansArr) {
+    if (!Array.isArray(plansArr)) return;
+    customerPlans = plansArr;
+    try {
+      localStorage.setItem(STORAGE_CUSTOMER_PLANS, JSON.stringify(customerPlans));
+    } catch (e) {}
+  }
+
+  // Đánh giá tiến độ định mức đặt hàng cho (Tên khách + Mã hàng) hoặc (Tổng khách nếu Mã hàng bỏ trống)
+  function evaluateCustomerPlanStatus(customerName, productCode) {
+    const custNorm = cleanCustomerBarcode(customerName).toLowerCase();
+    if (!custNorm || !Array.isArray(customerPlans) || customerPlans.length === 0) return null;
+    const codeNorm = String(productCode || '').trim().toLowerCase();
+
+    let matchedPlan = null;
+    // Ưu tiên 1: Khớp đúng Khách + Mã hàng (SKU)
+    if (codeNorm) {
+      for (let i = 0; i < customerPlans.length; i++) {
+        const p = customerPlans[i];
+        if (cleanCustomerBarcode(p.customer).toLowerCase() === custNorm && String(p.productCode || '').trim().toLowerCase() === codeNorm) {
+          matchedPlan = p;
+          break;
+        }
+      }
+    }
+    // Ưu tiên 2: Khớp theo Tổng cả Khách (cột Mã hàng để trống)
+    if (!matchedPlan) {
+      for (let i = 0; i < customerPlans.length; i++) {
+        const p = customerPlans[i];
+        if (cleanCustomerBarcode(p.customer).toLowerCase() === custNorm && String(p.productCode || '').trim() === '') {
+          matchedPlan = p;
+          break;
+        }
+      }
+    }
+    if (!matchedPlan || !(matchedPlan.targetKg > 0)) return null;
+
+    const isSkuPlan = Boolean(String(matchedPlan.productCode || '').trim());
+    let actualGrams = 0;
+    for (let i = 0; i < records.length; i++) {
+      const r = records[i];
+      if (cleanCustomerBarcode(r.customerBarcode).toLowerCase() !== custNorm) continue;
+      if (isSkuPlan && String(r.productCode || '').trim().toLowerCase() !== codeNorm) continue;
+      actualGrams += Math.round(Number(r.grams) || 0);
+    }
+
+    // Tuân thủ Quy tắc 5: Làm tròn cùng quy tắc (gram / 3 số lẻ Kg) TRƯỚC KHI tính chênh lệch %
+    const targetGrams = Math.round(Number(matchedPlan.targetKg) * 1000);
+    const diffGrams = actualGrams - targetGrams;
+    const diffPct = targetGrams > 0 ? Math.round((diffGrams / targetGrams) * 1000) / 10 : 0;
+    const fillPct = targetGrams > 0 ? Math.min(100, Math.round((actualGrams / targetGrams) * 1000) / 10) : 0;
+
+    let maxByPct = null;
+    let maxByKg = null;
+    if (matchedPlan.allowOverPct !== null && matchedPlan.allowOverPct !== undefined && !isNaN(Number(matchedPlan.allowOverPct))) {
+      maxByPct = Math.round(targetGrams * (1 + Number(matchedPlan.allowOverPct) / 100));
+    }
+    if (matchedPlan.allowOverKg !== null && matchedPlan.allowOverKg !== undefined && !isNaN(Number(matchedPlan.allowOverKg))) {
+      maxByKg = targetGrams + Math.round(Number(matchedPlan.allowOverKg) * 1000);
+    }
+
+    let maxAllowedGrams = targetGrams;
+    if (maxByPct !== null && maxByKg !== null) {
+      maxAllowedGrams = Math.min(maxByPct, maxByKg);
+    } else if (maxByPct !== null) {
+      maxAllowedGrams = maxByPct;
+    } else if (maxByKg !== null) {
+      maxAllowedGrams = maxByKg;
+    }
+
+    let state = 'under';
+    if (actualGrams > maxAllowedGrams) {
+      state = 'over';
+    } else if (actualGrams >= targetGrams) {
+      state = 'ok';
+    }
+
+    return {
+      plan: matchedPlan,
+      isSkuPlan: isSkuPlan,
+      actualGrams: actualGrams,
+      targetGrams: targetGrams,
+      maxAllowedGrams: maxAllowedGrams,
+      diffGrams: diffGrams,
+      diffPct: diffPct,
+      fillPct: fillPct,
+      state: state
+    };
+  }
+
+  function renderPlanProgressStripUI(latestRec) {
+    const strip = document.getElementById('planProgressStrip');
+    const txtEl = document.getElementById('planProgressText');
+    const fillEl = document.getElementById('planBarFill');
+    const undoBtn = document.getElementById('btnUndoOverPlan');
+    if (!strip || !txtEl || !fillEl) return;
+
+    const custToCheck = (latestRec && cleanCustomerBarcode(latestRec.customerBarcode)) || cleanCustomerBarcode(activeCustomerBarcode);
+    const codeToCheck = latestRec ? latestRec.productCode : '';
+    const st = evaluateCustomerPlanStatus(custToCheck, codeToCheck);
+
+    if (!st) {
+      strip.style.display = 'none';
+      strip.className = 'plan-progress-strip';
+      return;
+    }
+
+    const labelScope = st.isSkuPlan
+      ? (st.plan.customer + ' • ' + st.plan.productCode)
+      : (st.plan.customer + ' (Tổng đơn)');
+    const actualStr = formatKg(st.actualGrams);
+    const targetStr = formatKg(st.targetGrams);
+
+    strip.style.display = 'block';
+    fillEl.style.width = st.fillPct + '%';
+
+    if (st.state === 'over') {
+      strip.className = 'plan-progress-strip state-over';
+      txtEl.textContent = '⚠️ VƯỢT ĐỊNH MỨC (' + labelScope + '): ' + actualStr + ' / ' + targetStr + ' Kg (+' + st.diffPct.toFixed(1) + '% / +' + formatKg(st.diffGrams) + ' Kg)';
+      if (undoBtn && latestRec) {
+        undoBtn.style.display = 'inline-block';
+        undoBtn.onclick = function () { deleteRecordById(latestRec.id); };
+      }
+    } else if (st.state === 'ok') {
+      strip.className = 'plan-progress-strip state-ok';
+      const extraTxt = st.diffGrams > 0 ? (' (+' + st.diffPct.toFixed(1) + '%)') : ' (100%)';
+      txtEl.textContent = '✅ ĐỦ ĐƠN (' + labelScope + '): ' + actualStr + ' / ' + targetStr + ' Kg' + extraTxt;
+      if (undoBtn) undoBtn.style.display = 'none';
+    } else {
+      strip.className = 'plan-progress-strip';
+      txtEl.textContent = '📦 ' + labelScope + ': ' + actualStr + ' / ' + targetStr + ' Kg (Thiếu ' + formatKg(Math.abs(st.diffGrams)) + ' Kg)';
+      if (undoBtn) undoBtn.style.display = 'none';
+    }
+  }
+
   function getDuplicateCodeWeightInfo(rec) {
     if (!rec || !rec.productCode || !rec.grams) return { count: 0, sameCustCount: 0, isDup: false, isSameCustDup: false };
     const codeKey = String(rec.productCode).trim();
@@ -3283,6 +3426,8 @@
         rescueDatesForRecord(latest.id);
       };
     }
+
+    renderPlanProgressStripUI(latest);
 
     if (flash) {
       card.classList.remove('flash-ok', 'flash-warn');
@@ -5384,7 +5529,8 @@
               afterProductCommittedFlow();
               renderAll(true);
               flushSyncQueue(false);
-              if (dupCheck.isDup) {
+              const planSt = evaluateCustomerPlanStatus(r.customerBarcode, r.productCode);
+              if (dupCheck.isDup || (planSt && planSt.state === 'over')) {
                 playBeep('warn');
                 setTimeout(function () { playBeep('warn'); }, 220);
                 vibrateDevice([120, 60, 120]);
@@ -6713,6 +6859,9 @@
         });
       }
 
+      if (Array.isArray(data.customerPlans)) {
+        updateCustomerPlansFromServer(data.customerPlans);
+      }
       if (Array.isArray(data.records)) {
         applyAuthoritativeSheetRecords(data.records, Boolean(isManualClick));
         if (isManualClick) {
@@ -7038,11 +7187,16 @@
           }
           renderAll(true);
           flushSyncQueue(false);
-          if (dupCheck.isDup) {
+          const planStPda = evaluateCustomerPlanStatus(r.customerBarcode, r.productCode);
+          if (dupCheck.isDup || (planStPda && planStPda.state === 'over')) {
             playBeep('warn');
             setTimeout(function () { playBeep('warn'); }, 220);
             vibrateDevice([120, 60, 120]);
-            showBanner('error', '⚠️ CẢNH BÁO TRÙNG MÃ + SỐ KÝ (x' + dupCheck.count + '): ' + (r.productName || ('Mã ' + r.productCode)) + ' — ' + formatKg(r.grams) + ' Kg!');
+            if (dupCheck.isDup) {
+              showBanner('error', '⚠️ CẢNH BÁO TRÙNG MÃ + SỐ KÝ (x' + dupCheck.count + '): ' + (r.productName || ('Mã ' + r.productCode)) + ' — ' + formatKg(r.grams) + ' Kg!');
+            } else {
+              showBanner('error', '⚠️ VƯỢT ĐỊNH MỨC KHÁCH ' + r.customerBarcode + ': ' + formatKg(planStPda.actualGrams) + ' / ' + formatKg(planStPda.targetGrams) + ' Kg (+' + planStPda.diffPct.toFixed(1) + '%)!');
+            }
           } else {
             playBeep('ok');
             vibrateDevice([40]);
