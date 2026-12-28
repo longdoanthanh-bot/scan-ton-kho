@@ -2784,3 +2784,105 @@ html, body {
   gap: 7px;
   padding-right: 2px;
 }
+
+/* ==================== KHÓA 1 NGƯỜI 1 ĐƠN CHỐNG CHỒNG CHÉO v40 ==================== */
+.picker-identity-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 6px 9px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.picker-name-btn {
+  border: 1.5px solid #93c5fd;
+  background: #eff6ff;
+  color: #1e3a8a;
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.my-lock-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lock-badge {
+  font-size: 11.5px;
+  font-weight: 800;
+  border-radius: 999px;
+  padding: 4px 8px;
+}
+
+.lock-badge.idle {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.lock-badge.holding {
+  background: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #60a5fa;
+}
+
+.release-order-btn {
+  border: 1.5px solid #f59e0b;
+  background: #fef3c7;
+  color: #92400e;
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.so-cust-quick-item.is-locked-other {
+  background: #fff7ed;
+  border-color: #fb923c;
+  opacity: 0.92;
+}
+
+.so-cust-quick-item.is-mine {
+  background: #eff6ff;
+  border: 2px solid #0284c7;
+}
+
+.so-lock-tag {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.so-lock-tag.other {
+  background: #fed7aa;
+  color: #9a3412;
+}
+
+.so-lock-tag.mine {
+  background: #bfdbfe;
+  color: #1e3a8a;
+}
+
+.so-force-unlock-btn {
+  border: 1px solid #f97316;
+  background: #ffffff;
+  color: #c2410c;
+  border-radius: 6px;
+  padding: 4px 7px;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  flex-shrink: 0;
+}

@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./icon-192.svg">
   <link rel="apple-touch-icon" href="./icon-192.svg">
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=39">
+  <link rel="stylesheet" href="./styles.css?v=40">
 </head>
 <body>
 
@@ -32,6 +32,17 @@
         <button type="button" id="btnModeProdOnly" class="scan-mode-pill" data-scan-mode="prod_only">
           📦 Chỉ quét SP liên tục
         </button>
+      </div>
+
+      <!-- Thanh định danh Người chia & Trạng thái khóa 1 người 1 đơn (v40) -->
+      <div id="pickerIdentityBar" class="picker-identity-bar">
+        <button type="button" id="btnSetPickerName" class="picker-name-btn" title="Đặt hoặc đổi tên người chia hàng">
+          👷 <span id="pickerNameLabel">Chưa đặt tên</span> ✏️
+        </button>
+        <div id="myLockStatusWrap" class="my-lock-status">
+          <span id="myLockBadge" class="lock-badge idle">🟢 Sẵn sàng nhận đơn</span>
+          <button type="button" id="btnReleaseMyOrder" class="release-order-btn" style="display:none;" title="Trả lại đơn đang giữ để nhận đơn khác">🔓 Trả đơn</button>
+        </div>
       </div>
 
       <div class="two-box-form">
@@ -346,7 +357,7 @@
         <div class="settings-hero-top">
           <div>
             <div class="brand-title">📦 QUÉT TỒN KHO TEM MÃ VẠCH</div>
-            <div class="brand-sub">Bản v39 — Pick Theo Đơn SO &amp; Chặn Vượt Trần (+0,5 Kg mặc định)</div>
+            <div class="brand-sub">Bản v40 — Pick Theo SO • Khóa 1 Người 1 Đơn &amp; Chặn Vượt Trần</div>
           </div>
           <button type="button" id="btnOpenSheetModal" class="sync-pill" title="Cài đặt hoặc đồng bộ Google Sheet">
             <span id="syncStatusDot" class="sync-dot"></span>
@@ -572,7 +583,7 @@
   <!-- Bộ giải mã mã vạch 1D siêu tốc nạp cục bộ (đã gỡ bỏ hoàn toàn OCR NSX/HSD cho nhẹ và nhanh tức thì) -->
   <script src="./vendor/zxing_wasm_reader.js?v=20"></script>
   <script src="./catalog.js?v=20"></script>
-  <script src="./apps_script_embed.js?v=39"></script>
-  <script src="./app.js?v=39"></script>
+  <script src="./apps_script_embed.js?v=40"></script>
+  <script src="./app.js?v=40"></script>
 </body>
 </html>

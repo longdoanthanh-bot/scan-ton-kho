@@ -15,8 +15,10 @@ const SHEET_CHI_TIET = 'Du_Lieu_Scan';
 const SHEET_TONG_HOP = 'Tong_Hop_Moi';
 const SHEET_DANH_MUC = 'Danh_Muc_SP';
 const SHEET_KE_HOACH = 'Ke_Hoach_Khach';
+const SHEET_KHOA_DON = 'Khoa_Chia_Don';
+const LOCK_TTL_MS = 30 * 60 * 1000; // Tự giải phóng sau 30 phút không hoạt động
 const APP_ONLINE_URL = 'https://longdoanthanh-bot.github.io/scan-ton-kho/';
-const SCRIPT_VERSION = 'v15_customer_plan_alert';
+const SCRIPT_VERSION = 'v16_order_lock';
 
 function getTargetSpreadsheet() {
   try {
@@ -138,6 +140,16 @@ function doGet(e) {
         records: recs,
         catalog: includeCat ? readCatalogRecords(ss) : undefined,
         customerPlans: readCustomerPlans(ss),
+        orderLocks: readActiveOrderLocks(ss),
+        serverTime: formatDateTimeVN(new Date())
+      });
+    }
+
+    if (action === 'get_locks') {
+      return jsonResponse({
+        ok: true,
+        version: SCRIPT_VERSION,
+        orderLocks: readActiveOrderLocks(ss),
         serverTime: formatDateTimeVN(new Date())
       });
     }
@@ -192,6 +204,26 @@ function doPost(e) {
       });
     }
 
+    if (action === 'claim_order') {
+      const resClaim = handleClaimOrderLock(ss, payload);
+      return jsonResponse(resClaim);
+    }
+
+    if (action === 'release_order') {
+      const resRel = handleReleaseOrderLock(ss, payload, false);
+      return jsonResponse(resRel);
+    }
+
+    if (action === 'force_release_order') {
+      const resForce = handleReleaseOrderLock(ss, payload, true);
+      return jsonResponse(resForce);
+    }
+
+    if (action === 'heartbeat_lock') {
+      const resHb = handleHeartbeatOrderLock(ss, payload);
+      return jsonResponse(resHb);
+    }
+
     if (action === 'sync_catalog' && Array.isArray(payload.catalog)) {
       writeCatalogRecords(ss, payload.catalog);
       return jsonResponse({ ok: true, catalogCount: payload.catalog.length, sheetUrl: ss.getUrl() });
@@ -211,6 +243,7 @@ function doPost(e) {
         summary: summary,
         records: finalRecords,
         customerPlans: readCustomerPlans(ss),
+        orderLocks: readActiveOrderLocks(ss),
         sheetUrl: ss.getUrl()
       });
     }
@@ -229,6 +262,7 @@ function doPost(e) {
         summary: summary,
         records: finalRecords,
         customerPlans: readCustomerPlans(ss),
+        orderLocks: readActiveOrderLocks(ss),
         sheetUrl: ss.getUrl()
       });
     }
@@ -325,6 +359,26 @@ function ensureSheetsExist(ss) {
     shPlan.setColumnWidth(5, 120);
   }
 
+  let shLock = ss.getSheetByName(SHEET_KHOA_DON);
+  if (!shLock) shLock = ss.insertSheet(SHEET_KHOA_DON);
+  if (shLock.getLastRow() === 0) {
+    shLock.getRange(1, 1, 1, 6).setValues([[
+      'Tên khách (Đơn)',
+      'Người đang chia',
+      'Mã máy',
+      'Bắt đầu lúc',
+      'Cập nhật gần nhất (ms)',
+      'Trạng thái'
+    ]]).setBackground('#1B365D').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    shLock.setFrozenRows(1);
+    shLock.setColumnWidth(1, 210);
+    shLock.setColumnWidth(2, 160);
+    shLock.setColumnWidth(3, 160);
+    shLock.setColumnWidth(4, 155);
+    shLock.setColumnWidth(5, 150);
+    shLock.setColumnWidth(6, 120);
+  }
+
   if (shDetail.getLastRow() === 0) {
     formatDetailHeader(shDetail);
   } else {
@@ -345,6 +399,168 @@ function ensureSheetsExist(ss) {
       rebuildTotalsAndSummaryInternal(ss);
     }
   }
+}
+
+function readActiveOrderLocks(ss) {
+  const sh = ss.getSheetByName(SHEET_KHOA_DON);
+  if (!sh) return [];
+  const lastRow = sh.getLastRow();
+  if (lastRow <= 1) return [];
+  const nowMs = Date.now();
+  const values = sh.getRange(2, 1, lastRow - 1, 6).getDisplayValues();
+  const out = [];
+  for (let i = 0; i < values.length; i++) {
+    const r = values[i];
+    const cust = cleanCustomerField(r[0]);
+    const picker = cleanCustomerField(r[1]);
+    const devId = String(r[2] || '').trim();
+    const claimedAt = String(r[3] || '').trim();
+    const updatedMs = Number(String(r[4] || '0').replace(/,/g, '').trim()) || 0;
+    const status = String(r[5] || '').trim();
+    if (!cust || !devId || status === 'DA_XONG') continue;
+    if (updatedMs > 0 && (nowMs - updatedMs) > LOCK_TTL_MS) continue;
+    out.push({
+      customer: cust,
+      pickerName: picker || devId,
+      deviceId: devId,
+      claimedAt: claimedAt,
+      updatedAtMs: updatedMs
+    });
+  }
+  return out;
+}
+
+function writeActiveOrderLocks(ss, locks) {
+  let sh = ss.getSheetByName(SHEET_KHOA_DON);
+  if (!sh) return;
+  const lastRow = sh.getLastRow();
+  if (lastRow > 1) {
+    sh.getRange(2, 1, lastRow - 1, 6).clearContent();
+  }
+  if (!locks || locks.length === 0) return;
+  const rows = locks.map(function (lk) {
+    return [
+      lk.customer,
+      lk.pickerName,
+      lk.deviceId,
+      lk.claimedAt,
+      String(lk.updatedAtMs),
+      'DANG_CHIA'
+    ];
+  });
+  sh.getRange(2, 1, rows.length, 6).setValues(rows);
+}
+
+function handleClaimOrderLock(ss, payload) {
+  const cust = cleanCustomerField(payload.customer);
+  const pickerName = cleanCustomerField(payload.pickerName) || 'Nhân viên';
+  const deviceId = String(payload.deviceId || '').trim();
+  if (!cust || !deviceId) {
+    return { ok: false, error: 'Thiếu tên khách hoặc mã máy để nhận đơn.' };
+  }
+  const custNorm = cust.toLowerCase();
+  const nowMs = Date.now();
+  const locks = readActiveOrderLocks(ss);
+
+  // Kiểm tra 1: Máy này có đang giữ đơn KHÁC chưa trả không? (1 người chỉ chia 1 đơn!)
+  for (let i = 0; i < locks.length; i++) {
+    if (locks[i].deviceId === deviceId && locks[i].customer.toLowerCase() !== custNorm) {
+      return {
+        ok: false,
+        reason: 'already_holding_other',
+        holdingCustomer: locks[i].customer,
+        orderLocks: locks,
+        error: 'Bạn đang giữ đơn "' + locks[i].customer + '". Vui lòng chia xong hoặc bấm "Trả đơn" trước khi nhận đơn khác!'
+      };
+    }
+  }
+
+  // Kiểm tra 2: Đơn này có đang bị NGƯỜI KHÁC giữ không? (Ngăn chồng chéo!)
+  for (let i = 0; i < locks.length; i++) {
+    if (locks[i].customer.toLowerCase() === custNorm && locks[i].deviceId !== deviceId) {
+      return {
+        ok: false,
+        reason: 'locked_by_other',
+        lockedBy: locks[i].pickerName,
+        claimedAt: locks[i].claimedAt,
+        orderLocks: locks,
+        error: 'Đơn "' + cust + '" đang được chia bởi ' + locks[i].pickerName + ' (từ ' + locks[i].claimedAt + ')!'
+      };
+    }
+  }
+
+  // Ghi nhận hoặc gia hạn khóa cho chính mình
+  let foundSelf = false;
+  for (let i = 0; i < locks.length; i++) {
+    if (locks[i].customer.toLowerCase() === custNorm && locks[i].deviceId === deviceId) {
+      locks[i].pickerName = pickerName;
+      locks[i].updatedAtMs = nowMs;
+      foundSelf = true;
+      break;
+    }
+  }
+  if (!foundSelf) {
+    locks.push({
+      customer: cust,
+      pickerName: pickerName,
+      deviceId: deviceId,
+      claimedAt: formatDateTimeVN(new Date()),
+      updatedAtMs: nowMs
+    });
+  }
+  writeActiveOrderLocks(ss, locks);
+  return {
+    ok: true,
+    version: SCRIPT_VERSION,
+    customer: cust,
+    orderLocks: locks
+  };
+}
+
+function handleReleaseOrderLock(ss, payload, forceAll) {
+  const cust = cleanCustomerField(payload.customer);
+  const deviceId = String(payload.deviceId || '').trim();
+  const custNorm = cust.toLowerCase();
+  const locks = readActiveOrderLocks(ss);
+  const kept = [];
+  for (let i = 0; i < locks.length; i++) {
+    const lk = locks[i];
+    const sameCust = custNorm ? (lk.customer.toLowerCase() === custNorm) : true;
+    const sameDev = forceAll ? true : (lk.deviceId === deviceId);
+    if (sameCust && sameDev) continue;
+    kept.push(lk);
+  }
+  writeActiveOrderLocks(ss, kept);
+  return {
+    ok: true,
+    version: SCRIPT_VERSION,
+    orderLocks: kept
+  };
+}
+
+function handleHeartbeatOrderLock(ss, payload) {
+  const cust = cleanCustomerField(payload.customer);
+  const deviceId = String(payload.deviceId || '').trim();
+  const pickerName = cleanCustomerField(payload.pickerName);
+  const locks = readActiveOrderLocks(ss);
+  if (cust && deviceId) {
+    const custNorm = cust.toLowerCase();
+    let changed = false;
+    for (let i = 0; i < locks.length; i++) {
+      if (locks[i].customer.toLowerCase() === custNorm && locks[i].deviceId === deviceId) {
+        locks[i].updatedAtMs = Date.now();
+        if (pickerName) locks[i].pickerName = pickerName;
+        changed = true;
+        break;
+      }
+    }
+    if (changed) writeActiveOrderLocks(ss, locks);
+  }
+  return {
+    ok: true,
+    version: SCRIPT_VERSION,
+    orderLocks: locks
+  };
 }
 
 function readCustomerPlans(ss) {

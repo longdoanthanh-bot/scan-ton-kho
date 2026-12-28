@@ -80,12 +80,22 @@
   let customerProdListExpanded = false;
   let lastBlockedScanInfo = null;
   let soPickerFilter = 'pending';
+  let pickerName = '';
+  let deviceId = '';
+  let myLockedCustomer = '';
+  let serverOrderLocks = [];
+  let serverSupportsOrderLock = false;
+  let lockPollTimer = null;
 
   const DEFAULT_PLAN_OVER_GRAMS = 500;
-  const APP_CACHE_VERSION = 'scan-ton-kho-v39';
+  const ORDER_LOCK_TTL_MS = 30 * 60 * 1000;
+  const APP_CACHE_VERSION = 'scan-ton-kho-v40';
   const STORAGE_APP_VERSION = 'scan_ton_app_ver_v1';
   const STORAGE_SCAN_FLOW_MODE = 'scan_ton_flow_mode_v1';
   const STORAGE_CUSTOMER_PLANS = 'scan_ton_customer_plans_v1';
+  const STORAGE_PICKER_NAME = 'scan_ton_picker_name_v1';
+  const STORAGE_DEVICE_ID = 'scan_ton_device_id_v1';
+  const STORAGE_MY_LOCKED_ORDER = 'scan_ton_my_locked_order_v1';
 
   // 1-Tap Still-Photo Camera, ImageCapture, Batch Upload & Offline OCR state
   let wasmReadyPromise = null;
@@ -396,6 +406,7 @@
     }
 
     loadSettings();
+    initPickerIdentity();
     loadActiveCustomerState();
     checkUrlParamsForSheet();
     loadCatalog();
@@ -435,6 +446,8 @@
     renderAll();
     registerAndAutoUpdateServiceWorker();
     fetchCustomerPlansDirectlyFromSheet();
+    refreshOrderLocksFromServer(true);
+    startOrderLockPoller();
 
     window.addEventListener('online', function () {
       updateOfflineBannerUI();
@@ -2856,7 +2869,7 @@
       nsx: nsxClean,
       hsd: hsdClean,
       rawBarcode: parsed.rawBarcode,
-      note: '',
+      note: buildPickerTagNote(''),
       edited: false
     };
 
@@ -3190,11 +3203,391 @@
     document.getElementById('navBadgeList').textContent = m.totalScans > 0 ? ' (' + m.totalScans + ')' : '';
 
     renderLatestCard(flashLatest, m);
+    renderPickerIdentityBarUI();
     renderSoPickChecklistUI();
     renderScanLists();
     renderSummaryTab(m);
     renderCatalogTab();
     updateSyncBadge();
+  }
+
+  // ==================== HỆ THỐNG KHÓA 1 NGƯỜI 1 ĐƠN CHỐNG CHỒNG CHÉO (v40) ====================
+  function initPickerIdentity() {
+    try {
+      deviceId = String(localStorage.getItem(STORAGE_DEVICE_ID) || '').trim();
+      if (!deviceId) {
+        deviceId = 'dev_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+        localStorage.setItem(STORAGE_DEVICE_ID, deviceId);
+      }
+      pickerName = cleanCustomerBarcode(localStorage.getItem(STORAGE_PICKER_NAME) || '');
+      myLockedCustomer = cleanCustomerBarcode(localStorage.getItem(STORAGE_MY_LOCKED_ORDER) || '');
+    } catch (e) {
+      deviceId = deviceId || ('dev_' + Date.now().toString(36));
+    }
+  }
+
+  function saveMyLockedCustomerLocal(custName) {
+    myLockedCustomer = cleanCustomerBarcode(custName);
+    try {
+      if (myLockedCustomer) {
+        localStorage.setItem(STORAGE_MY_LOCKED_ORDER, myLockedCustomer);
+      } else {
+        localStorage.removeItem(STORAGE_MY_LOCKED_ORDER);
+      }
+    } catch (e) {}
+  }
+
+  function setPickerNameValue(rawName) {
+    const clean = cleanCustomerBarcode(rawName);
+    if (!clean) return false;
+    pickerName = clean;
+    try {
+      localStorage.setItem(STORAGE_PICKER_NAME, pickerName);
+    } catch (e) {}
+    renderPickerIdentityBarUI();
+    return true;
+  }
+
+  function promptSetPickerName(forceRequired) {
+    const current = pickerName || '';
+    const msg = forceRequired
+      ? 'Nhập TÊN NGƯỜI CHIA HÀNG trước khi nhận đơn (VD: Anh Minh, Chị Lan, PDA-01):'
+      : 'Đổi tên người chia hàng hiển thị trên máy này:';
+    const input = prompt(msg, current);
+    if (input === null) return Boolean(pickerName);
+    const ok = setPickerNameValue(input);
+    if (ok) {
+      showBanner('ok', '👷 Đã lưu người chia hàng: ' + pickerName);
+    }
+    return ok;
+  }
+
+  function buildPickerTagNote(existingNote) {
+    const base = String(existingNote || '').trim();
+    if (!pickerName && !deviceId) return base;
+    const tag = '[NV:' + (pickerName || deviceId) + '|ID:' + deviceId + ']';
+    if (base.indexOf('[NV:') !== -1) return base;
+    return base ? (base + ' ' + tag) : tag;
+  }
+
+  function parsePickerTagFromNote(noteStr) {
+    const s = String(noteStr || '');
+    const m = /\[NV:([^|\]]+)\|ID:([^\]]+)\]/.exec(s);
+    if (!m) return null;
+    return { pickerName: cleanCustomerBarcode(m[1]), deviceId: String(m[2] || '').trim() };
+  }
+
+  function parseDateTimeVNEpoch(str) {
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?/.exec(String(str || '').trim());
+    if (!m) return 0;
+    return new Date(
+      parseInt(m[3], 10),
+      parseInt(m[2], 10) - 1,
+      parseInt(m[1], 10),
+      parseInt(m[4], 10),
+      parseInt(m[5], 10),
+      parseInt(m[6] || '0', 10)
+    ).getTime();
+  }
+
+  function updateServerOrderLocks(locksArr) {
+    if (!Array.isArray(locksArr)) return;
+    serverSupportsOrderLock = true;
+    serverOrderLocks = locksArr;
+    if (myLockedCustomer && deviceId) {
+      const stillMine = serverOrderLocks.some(function (lk) {
+        return lk && lk.deviceId === deviceId && cleanCustomerBarcode(lk.customer).toLowerCase() === myLockedCustomer.toLowerCase();
+      });
+      const heldByOther = serverOrderLocks.some(function (lk) {
+        return lk && lk.deviceId !== deviceId && cleanCustomerBarcode(lk.customer).toLowerCase() === myLockedCustomer.toLowerCase();
+      });
+      if (heldByOther && !stillMine) {
+        saveMyLockedCustomerLocal('');
+      }
+    }
+    renderPickerIdentityBarUI();
+    renderSoPickChecklistUI();
+    if (document.getElementById('soPickerModal') && document.getElementById('soPickerModal').classList.contains('open')) {
+      renderSoPickerModal();
+    }
+  }
+
+  function isCustomerPlanAllDone(customerName) {
+    const norm = cleanCustomerBarcode(customerName).toLowerCase();
+    if (!norm) return false;
+    const custList = buildSoCustomerSummaryList();
+    const hit = custList.find(function (c) { return c.customerNorm === norm; });
+    return Boolean(hit && hit.isAllDone);
+  }
+
+  function isCustomerInSoPlans(customerName) {
+    const norm = cleanCustomerBarcode(customerName).toLowerCase();
+    if (!norm) return false;
+    const agg = getAggregatedCustomerPlans();
+    return agg.some(function (p) { return p.customerNorm === norm; });
+  }
+
+  function getEffectiveOrderLocksMap() {
+    const map = {};
+    const nowMs = Date.now();
+
+    // 1. Nguồn chính thống từ bảng Khoa_Chia_Don trên Google Sheet
+    for (let i = 0; i < serverOrderLocks.length; i++) {
+      const lk = serverOrderLocks[i];
+      if (!lk || !lk.customer || !lk.deviceId) continue;
+      if (lk.updatedAtMs && (nowMs - Number(lk.updatedAtMs)) > ORDER_LOCK_TTL_MS) continue;
+      const cn = cleanCustomerBarcode(lk.customer).toLowerCase();
+      if (!cn) continue;
+      map[cn] = {
+        customer: cleanCustomerBarcode(lk.customer),
+        pickerName: cleanCustomerBarcode(lk.pickerName) || lk.deviceId,
+        deviceId: String(lk.deviceId),
+        claimedAt: String(lk.claimedAt || ''),
+        isMine: String(lk.deviceId) === deviceId,
+        source: 'server'
+      };
+    }
+
+    // 2. Nguồn dự phòng từ dữ liệu quét thực tế (CHỈ bật khi Apps Script chưa nâng lên v16 có bảng Khoa_Chia_Don)
+    if (!serverSupportsOrderLock) {
+      for (let j = records.length - 1; j >= 0; j--) {
+        const r = records[j];
+        const cust = cleanCustomerBarcode(r.customerBarcode);
+        if (!cust) continue;
+        const cn = cust.toLowerCase();
+        if (map[cn]) continue;
+        const tag = parsePickerTagFromNote(r.note);
+        if (!tag || !tag.deviceId || tag.deviceId === deviceId) continue;
+        const ts = parseDateTimeVNEpoch(r.scannedAt);
+        if (ts > 0 && (nowMs - ts) > ORDER_LOCK_TTL_MS) continue;
+        if (isCustomerPlanAllDone(cust)) continue;
+        map[cn] = {
+          customer: cust,
+          pickerName: tag.pickerName || tag.deviceId,
+          deviceId: tag.deviceId,
+          claimedAt: String(r.scannedAt || ''),
+          isMine: false,
+          source: 'scan_inferred'
+        };
+      }
+    }
+
+    // 3. Khóa cục bộ của chính máy này (bảo vệ 1 người 1 đơn kể cả khi mất mạng)
+    if (myLockedCustomer) {
+      const myNorm = myLockedCustomer.toLowerCase();
+      if (!map[myNorm] && !isCustomerPlanAllDone(myLockedCustomer)) {
+        map[myNorm] = {
+          customer: myLockedCustomer,
+          pickerName: pickerName || 'Bạn',
+          deviceId: deviceId,
+          claimedAt: '',
+          isMine: true,
+          source: 'local'
+        };
+      }
+    }
+    return map;
+  }
+
+  function getLockInfoForCustomer(customerName) {
+    const cn = cleanCustomerBarcode(customerName).toLowerCase();
+    if (!cn) return { locked: false, isMine: false };
+    const m = getEffectiveOrderLocksMap();
+    if (!m[cn]) return { locked: false, isMine: false };
+    return Object.assign({ locked: true }, m[cn]);
+  }
+
+  function getMyCurrentlyHeldOrder() {
+    const m = getEffectiveOrderLocksMap();
+    const keys = Object.keys(m);
+    for (let i = 0; i < keys.length; i++) {
+      const lk = m[keys[i]];
+      if (lk.isMine && !isCustomerPlanAllDone(lk.customer)) {
+        return lk.customer;
+      }
+    }
+    return '';
+  }
+
+  function checkOrderLockConflict(targetCustomer) {
+    const clean = cleanCustomerBarcode(targetCustomer);
+    if (!clean) return { ok: true };
+    const cn = clean.toLowerCase();
+
+    // Luật 1: 1 người chỉ được chia 1 đơn tại 1 thời điểm!
+    const held = getMyCurrentlyHeldOrder();
+    if (held && held.toLowerCase() !== cn) {
+      return {
+        ok: false,
+        reason: 'already_holding_other',
+        holdingCustomer: held,
+        message: '🔒 Bạn đang chia đơn "' + held + '" (chưa xong). Hãy chia đủ 100% hoặc bấm "🔓 Trả đơn" trước khi nhận đơn khác!'
+      };
+    }
+
+    // Luật 2: Đơn đang có người khác chia -> KHÔNG cho chọn & KHÔNG cho lưu!
+    const lk = getLockInfoForCustomer(clean);
+    if (lk.locked && !lk.isMine) {
+      return {
+        ok: false,
+        reason: 'locked_by_other',
+        lockedBy: lk.pickerName,
+        claimedAt: lk.claimedAt,
+        message: '🔒 Đơn "' + clean + '" đang được chia bởi ' + lk.pickerName + (lk.claimedAt ? (' (từ ' + lk.claimedAt + ')') : '') + ' — Không thể chia chồng!'
+      };
+    }
+
+    return { ok: true };
+  }
+
+  async function claimOrderLockOnServer(customerName) {
+    const clean = cleanCustomerBarcode(customerName);
+    if (!clean) return { ok: false, message: 'Tên khách trống.' };
+    if (!settings.sheetWebAppUrl || !navigator.onLine) {
+      saveMyLockedCustomerLocal(clean);
+      renderPickerIdentityBarUI();
+      return { ok: true, offline: true };
+    }
+    try {
+      const res = await postToGoogleSheet({
+        action: 'claim_order',
+        customer: clean,
+        pickerName: pickerName || 'Nhân viên',
+        deviceId: deviceId
+      });
+      if (res && Array.isArray(res.orderLocks)) {
+        updateServerOrderLocks(res.orderLocks);
+      }
+      if (res && res.ok) {
+        saveMyLockedCustomerLocal(clean);
+        renderPickerIdentityBarUI();
+        return { ok: true };
+      }
+      if (res && (res.reason === 'locked_by_other' || res.reason === 'already_holding_other')) {
+        return { ok: false, reason: res.reason, message: res.error || 'Đơn này đang bị khóa!' };
+      }
+      saveMyLockedCustomerLocal(clean);
+      renderPickerIdentityBarUI();
+      return { ok: true, legacyScript: true };
+    } catch (e) {
+      saveMyLockedCustomerLocal(clean);
+      renderPickerIdentityBarUI();
+      return { ok: true, offline: true };
+    }
+  }
+
+  async function releaseOrderLockOnServer(customerName, forceAll, clearActiveInput) {
+    const target = cleanCustomerBarcode(customerName || myLockedCustomer || activeCustomerBarcode);
+    if (!forceAll && (!target || target.toLowerCase() === myLockedCustomer.toLowerCase())) {
+      saveMyLockedCustomerLocal('');
+    }
+    if (clearActiveInput && activeCustomerBarcode && (!target || activeCustomerBarcode.toLowerCase() === target.toLowerCase())) {
+      setActiveCustomerBarcode('', false);
+    }
+    if (target) {
+      serverOrderLocks = serverOrderLocks.filter(function (lk) {
+        if (!lk || !lk.customer) return false;
+        const sameCust = cleanCustomerBarcode(lk.customer).toLowerCase() === target.toLowerCase();
+        const sameDev = forceAll ? true : (lk.deviceId === deviceId);
+        return !(sameCust && sameDev);
+      });
+    }
+    renderPickerIdentityBarUI();
+    renderSoPickChecklistUI();
+    if (settings.sheetWebAppUrl && navigator.onLine && target) {
+      try {
+        const res = await postToGoogleSheet({
+          action: forceAll ? 'force_release_order' : 'release_order',
+          customer: target,
+          deviceId: deviceId
+        });
+        if (res && Array.isArray(res.orderLocks)) {
+          updateServerOrderLocks(res.orderLocks);
+        }
+      } catch (e) {}
+    }
+  }
+
+  async function refreshOrderLocksFromServer(silent) {
+    if (!settings.sheetWebAppUrl || !navigator.onLine) return;
+    try {
+      const sep = settings.sheetWebAppUrl.indexOf('?') === -1 ? '?' : '&';
+      const url = settings.sheetWebAppUrl + sep + 'action=get_locks&_t=' + Date.now();
+      const resp = await fetch(url, { method: 'GET', cache: 'no-store', redirect: 'follow' });
+      const data = await resp.json();
+      if (data && data.ok && Array.isArray(data.orderLocks)) {
+        updateServerOrderLocks(data.orderLocks);
+      }
+      const held = getMyCurrentlyHeldOrder();
+      if (held && !silent) {
+        postToGoogleSheet({
+          action: 'heartbeat_lock',
+          customer: held,
+          pickerName: pickerName || 'Nhân viên',
+          deviceId: deviceId
+        }).then(function (hb) {
+          if (hb && Array.isArray(hb.orderLocks)) updateServerOrderLocks(hb.orderLocks);
+        }).catch(function () {});
+      }
+    } catch (e) {}
+  }
+
+  function startOrderLockPoller() {
+    if (lockPollTimer) clearInterval(lockPollTimer);
+    lockPollTimer = setInterval(function () {
+      if (document.hidden || !navigator.onLine) return;
+      const tabScanEl = document.getElementById('tabScan');
+      if (!tabScanEl || !tabScanEl.classList.contains('active')) return;
+      refreshOrderLocksFromServer(false);
+    }, 6000);
+  }
+
+  function checkAndAutoReleaseCompletedOrder(customerName) {
+    const clean = cleanCustomerBarcode(customerName);
+    if (!clean) return;
+    if (myLockedCustomer && myLockedCustomer.toLowerCase() === clean.toLowerCase()) {
+      if (isCustomerPlanAllDone(clean)) {
+        releaseOrderLockOnServer(clean, false, false);
+        showBanner('ok', '🎉 Đã hoàn tất 100% đơn "' + clean + '" — Đã tự mở khóa để bạn nhận đơn tiếp theo!');
+      }
+    }
+  }
+
+  function renderPickerIdentityBarUI() {
+    const bar = document.getElementById('pickerIdentityBar');
+    const nameEl = document.getElementById('pickerNameLabel');
+    const badgeEl = document.getElementById('myLockBadge');
+    const relBtn = document.getElementById('btnReleaseMyOrder');
+    if (bar) {
+      bar.style.display = (scanFlowMode === 'prod_only') ? 'none' : 'flex';
+    }
+    if (nameEl) {
+      nameEl.textContent = pickerName || 'Đặt tên người chia';
+    }
+    const held = getMyCurrentlyHeldOrder();
+    if (badgeEl && relBtn) {
+      if (held) {
+        badgeEl.className = 'lock-badge holding';
+        badgeEl.textContent = '🔒 Đang giữ: ' + held;
+        relBtn.style.display = 'inline-block';
+      } else {
+        badgeEl.className = 'lock-badge idle';
+        badgeEl.textContent = '🟢 Sẵn sàng nhận đơn';
+        relBtn.style.display = 'none';
+      }
+    }
+  }
+
+  async function forceUnlockOrderByManager(customerName) {
+    const clean = cleanCustomerBarcode(customerName);
+    if (!clean) return;
+    const lk = getLockInfoForCustomer(clean);
+    const holder = lk.pickerName || 'người khác';
+    if (!confirm('MỞ KHÓA KHẨN CẤP đơn "' + clean + '" đang giữ bởi ' + holder + '?\nChỉ bấm OK nếu máy kia bị tắt/hết pin hoặc đổi người chia!')) {
+      return;
+    }
+    await releaseOrderLockOnServer(clean, true, false);
+    showBanner('ok', '🔓 Đã mở khóa khẩn cấp đơn "' + clean + '"!');
   }
 
   function updateCustomerPlansFromServer(plansArr) {
@@ -3504,10 +3897,14 @@
   function findEligibleAlternativeCustomers(excludeCustomer, productCode, candidateGrams) {
     const exclNorm = cleanCustomerBarcode(excludeCustomer).toLowerCase();
     const aggPlans = getAggregatedCustomerPlans();
+    const locksMap = getEffectiveOrderLocksMap();
     const out = [];
     for (let i = 0; i < aggPlans.length; i++) {
       const p = aggPlans[i];
       if (p.customerNorm === exclNorm) continue;
+      // Không gợi ý chuyển túi vào đơn đang có người khác chia!
+      const lk = locksMap[p.customerNorm];
+      if (lk && !lk.isMine) continue;
       if (!skuCodesMatch(p.productCode, productCode)) continue;
       const st = evaluateCustomerPlanStatus(p.customer, productCode, candidateGrams, null);
       if (st && st.state !== 'over' && st.state !== 'wrong_sku') {
@@ -3531,10 +3928,27 @@
     return out.slice(0, 3);
   }
 
-  // CHẶN CỨNG TRƯỚC KHI LƯU: Vượt trần hoặc Sai mã hàng -> KHÔNG CHO LƯU!
+  // CHẶN CỨNG TRƯỚC KHI LƯU: Khóa đơn chồng chéo / 1 người 1 đơn / Vượt trần / Sai mã hàng -> KHÔNG CHO LƯU!
   function validateBeforeSaveScan(customerName, productCode, candidateGrams, excludeRecordId) {
     const cleanCust = cleanCustomerBarcode(customerName);
     if (!cleanCust) return { allowed: true, status: null, alternatives: [] };
+
+    const lockCheck = checkOrderLockConflict(cleanCust);
+    if (!lockCheck.ok) {
+      const dispLk = getProductDisplayFromAnySku(productCode, '');
+      return {
+        allowed: false,
+        reason: lockCheck.reason,
+        status: null,
+        candidateGrams: Math.round(Number(candidateGrams) || 0),
+        customer: cleanCust,
+        productCode: productCode,
+        productDisplay: dispLk,
+        alternatives: [],
+        shortMessage: lockCheck.message
+      };
+    }
+
     const st = evaluateCustomerPlanStatus(cleanCust, productCode, candidateGrams, excludeRecordId);
     if (!st) return { allowed: true, status: null, alternatives: [] };
 
@@ -3591,7 +4005,12 @@
 
     box.style.display = 'block';
     const st = validation.status;
-    if (validation.reason === 'wrong_sku') {
+    if (validation.reason === 'locked_by_other' || validation.reason === 'already_holding_other') {
+      titleEl.textContent = validation.reason === 'already_holding_other'
+        ? '🔒 CHẶN LƯU — 1 NGƯỜI CHỈ CHIA 1 ĐƠN!'
+        : '🔒 CHẶN LƯU — ĐƠN ĐANG CÓ NGƯỜI KHÁC CHIA!';
+      detailEl.textContent = validation.shortMessage;
+    } else if (validation.reason === 'wrong_sku') {
       titleEl.textContent = '🚫 ĐÃ CHẶN KHÔNG LƯU — SAI MÃ HÀNG!';
       detailEl.innerHTML =
         'Khách <strong>' + escapeHtml(validation.customer) + '</strong> KHÔNG đặt mã <strong>' +
@@ -3609,18 +4028,25 @@
 
     if (reassignWrap) {
       const alts = validation.alternatives || [];
+      const holdingNow = getMyCurrentlyHeldOrder();
       if (alts.length > 0 && parsedPayload) {
         reassignWrap.style.display = 'flex';
-        reassignWrap.innerHTML =
-          '<div class="blocked-reassign-lbl">💡 Túi ' + formatKg(validation.candidateGrams) + ' Kg này VỪA KHỚP cho khách khác (bấm 1 chạm để lưu luôn):</div>' +
-          alts.map(function (a, idx) {
-            const sub = a.willComplete
-              ? ('Đủ ' + formatKg(a.projectedGrams) + '/' + formatKg(a.targetGrams) + ' Kg ✅')
-              : ('Thành ' + formatKg(a.projectedGrams) + '/' + formatKg(a.targetGrams) + ' Kg • còn thiếu ' + formatKg(a.afterMissing) + ' Kg');
-            return '<button type="button" class="blocked-reassign-btn" onclick="window.AppActions.reassignBlocked(' + idx + ')">' +
-              '↪️ Chuyển & lưu cho: ' + escapeHtml(a.customer) + (a.deliverySlot ? (' (' + escapeHtml(a.deliverySlot) + ')') : '') + ' — ' + sub +
-            '</button>';
-          }).join('');
+        if (holdingNow) {
+          reassignWrap.innerHTML =
+            '<div class="blocked-reassign-lbl">💡 Quy tắc 1 người chỉ chia 1 đơn — Đặt túi ' + formatKg(validation.candidateGrams) + ' Kg này lại kệ (phù hợp cho đơn chưa nhận: <strong>' +
+            alts.map(function (a) { return escapeHtml(a.customer); }).join(', ') + '</strong>).</div>';
+        } else {
+          reassignWrap.innerHTML =
+            '<div class="blocked-reassign-lbl">💡 Túi ' + formatKg(validation.candidateGrams) + ' Kg này VỪA KHỚP cho khách khác (bấm 1 chạm để lưu luôn):</div>' +
+            alts.map(function (a, idx) {
+              const sub = a.willComplete
+                ? ('Đủ ' + formatKg(a.projectedGrams) + '/' + formatKg(a.targetGrams) + ' Kg ✅')
+                : ('Thành ' + formatKg(a.projectedGrams) + '/' + formatKg(a.targetGrams) + ' Kg • còn thiếu ' + formatKg(a.afterMissing) + ' Kg');
+              return '<button type="button" class="blocked-reassign-btn" onclick="window.AppActions.reassignBlocked(' + idx + ')">' +
+                '↪️ Chuyển & lưu cho: ' + escapeHtml(a.customer) + (a.deliverySlot ? (' (' + escapeHtml(a.deliverySlot) + ')') : '') + ' — ' + sub +
+              '</button>';
+            }).join('');
+        }
       } else {
         reassignWrap.style.display = 'none';
         reassignWrap.innerHTML = '';
@@ -3781,14 +4207,26 @@
         if (a.isAllDone !== b.isAllDone) return a.isAllDone ? 1 : -1;
         return 0;
       });
+      const locksMap = getEffectiveOrderLocksMap();
       bodyEl.innerHTML = pendingFirst.slice(0, 8).map(function (c) {
         const safeCust = escapeHtml(c.customer).replace(/'/g, "\\'");
-        return '<button type="button" class="so-cust-quick-item' + (c.isAllDone ? ' is-done' : '') + '" onclick="window.AppActions.selectSoCustomer(\'' + safeCust + '\')">' +
+        const lk = locksMap[c.customerNorm];
+        const isOther = Boolean(lk && !lk.isMine && !c.isAllDone);
+        const isMine = Boolean(lk && lk.isMine && !c.isAllDone);
+        const cls = 'so-cust-quick-item' + (c.isAllDone ? ' is-done' : (isOther ? ' is-locked-other' : (isMine ? ' is-mine' : '')));
+        const lockHtml = isOther
+          ? '<div class="so-lock-tag other">🔒 Đang chia bởi: ' + escapeHtml(lk.pickerName) + '</div>'
+          : (isMine ? '<div class="so-lock-tag mine">🟢 BẠN ĐANG GIỮ ĐƠN NÀY</div>' : '');
+        const rightHtml = isOther
+          ? '<span class="so-force-unlock-btn" onclick="event.stopPropagation();window.AppActions.forceUnlockOrder(\'' + safeCust + '\')">🔑 Mở khóa</span>'
+          : '<span style="font-weight:800;color:#0284c7;font-size:12px;">' + (isMine ? 'Tiếp tục →' : 'Nhận đơn →') + '</span>';
+        return '<button type="button" class="' + cls + '" onclick="window.AppActions.selectSoCustomer(\'' + safeCust + '\')">' +
           '<div>' +
-            '<div class="so-cust-quick-name">' + (c.isAllDone ? '✅ ' : '📦 ') + escapeHtml(c.customer) + '</div>' +
+            '<div class="so-cust-quick-name">' + (c.isAllDone ? '✅ ' : (isOther ? '🔒 ' : '📦 ')) + escapeHtml(c.customer) + '</div>' +
             '<div class="so-cust-quick-meta">' + (c.deliverySlot ? ('⏰ ' + escapeHtml(c.deliverySlot) + ' • ') : '') + 'Xong ' + c.skuDone + '/' + c.skuTotal + ' mã • ' + formatKg(c.actualGrams) + '/' + formatKg(c.targetGrams) + ' Kg</div>' +
+            lockHtml +
           '</div>' +
-          '<span style="font-weight:800;color:#0284c7;font-size:12px;">Pick →</span>' +
+          rightHtml +
         '</button>';
       }).join('') + (pendingFirst.length > 8
         ? '<button type="button" class="so-quick-btn primary" style="text-align:center;" onclick="window.AppActions.openSoPicker()">Xem đủ ' + pendingFirst.length + ' khách SO...</button>'
@@ -3817,39 +4255,95 @@
       listEl.innerHTML = '<div style="text-align:center;padding:18px;color:#64748b;font-size:13px;">Không có khách hàng SO nào trong mục này.</div>';
       return;
     }
+    const locksMap = getEffectiveOrderLocksMap();
     listEl.innerHTML = custList.map(function (c) {
       const safeCust = escapeHtml(c.customer).replace(/'/g, "\\'");
-      return '<button type="button" class="so-cust-quick-item' + (c.isAllDone ? ' is-done' : '') + '" onclick="window.AppActions.selectSoCustomer(\'' + safeCust + '\')">' +
+      const lk = locksMap[c.customerNorm];
+      const isOther = Boolean(lk && !lk.isMine && !c.isAllDone);
+      const isMine = Boolean(lk && lk.isMine && !c.isAllDone);
+      const cls = 'so-cust-quick-item' + (c.isAllDone ? ' is-done' : (isOther ? ' is-locked-other' : (isMine ? ' is-mine' : '')));
+      const lockHtml = isOther
+        ? '<div class="so-lock-tag other">🔒 Đang chia bởi: ' + escapeHtml(lk.pickerName) + '</div>'
+        : (isMine ? '<div class="so-lock-tag mine">🟢 BẠN ĐANG GIỮ</div>' : '');
+      const rightHtml = isOther
+        ? '<span class="so-force-unlock-btn" onclick="event.stopPropagation();window.AppActions.forceUnlockOrder(\'' + safeCust + '\')">🔑 Mở</span>'
+        : '<span style="font-weight:800;color:#0284c7;font-size:12px;">' + (isMine ? 'Tiếp tục' : 'Nhận đơn') + '</span>';
+      return '<button type="button" class="' + cls + '" onclick="window.AppActions.selectSoCustomer(\'' + safeCust + '\')">' +
         '<div>' +
-          '<div class="so-cust-quick-name">' + (c.isAllDone ? '✅ ' : '📦 ') + escapeHtml(c.customer) + '</div>' +
+          '<div class="so-cust-quick-name">' + (c.isAllDone ? '✅ ' : (isOther ? '🔒 ' : '📦 ')) + escapeHtml(c.customer) + '</div>' +
           '<div class="so-cust-quick-meta">' + (c.deliverySlot ? ('⏰ ' + escapeHtml(c.deliverySlot) + ' • ') : '') + 'Xong ' + c.skuDone + '/' + c.skuTotal + ' mã • ' + formatKg(c.actualGrams) + ' / ' + formatKg(c.targetGrams) + ' Kg</div>' +
+          lockHtml +
         '</div>' +
-        '<span style="font-weight:800;color:#0284c7;font-size:12px;">Chọn</span>' +
+        rightHtml +
       '</button>';
     }).join('');
   }
 
-  function selectSoCustomerForPick(customerName) {
+  async function selectSoCustomerForPick(customerName) {
     const clean = cleanCustomerBarcode(customerName);
-    if (!clean) return;
+    if (!clean) return false;
+
+    const lockCheck = checkOrderLockConflict(clean);
+    if (!lockCheck.ok) {
+      playBeep('error');
+      vibrateDevice([160, 60, 160]);
+      showBanner('error', lockCheck.message);
+      return false;
+    }
+
+    const needsLock = isCustomerInSoPlans(clean) && !isCustomerPlanAllDone(clean);
+    if (needsLock) {
+      if (!pickerName) {
+        const okName = promptSetPickerName(true);
+        if (!okName) {
+          showBanner('warn', 'Vui lòng nhập Tên người chia để nhận giữ đơn (tránh chồng chéo với người khác)!');
+          return false;
+        }
+      }
+      const claimRes = await claimOrderLockOnServer(clean);
+      if (!claimRes.ok) {
+        playBeep('error');
+        vibrateDevice([160, 60, 160]);
+        showBanner('error', claimRes.message || 'Không thể nhận đơn vì đã có người khác vừa nhận!');
+        return false;
+      }
+    }
+
     closingCustomerOnNextProduct = false;
+    const p2 = document.getElementById('pdaProductInput');
+    if (p2) p2.focus();
+    const c1 = document.getElementById('customerBarcodeInput');
+    if (c1) c1.value = clean;
     setActiveCustomerBarcode(clean, true);
     closeModal('soPickerModal');
     renderLatestCard(false);
-    const p2 = document.getElementById('pdaProductInput');
+    renderPickerIdentityBarUI();
+    showBanner('ok', '🔒 Đã nhận đơn "' + clean + '" (' + (pickerName || 'Bạn') + ') — Người khác sẽ không chia chồng đơn này!');
     if (p2) p2.focus();
+    return true;
   }
 
-  function pickNextPendingCustomer() {
-    const custList = buildSoCustomerSummaryList();
-    const activeNorm = cleanCustomerBarcode(activeCustomerBarcode).toLowerCase();
-    const pending = custList.filter(function (c) { return !c.isAllDone && c.customerNorm !== activeNorm; });
-    if (pending.length === 0) {
-      showBanner('ok', '🎉 Tuyệt vời! Tất cả khách hàng trong danh sách SO đều đã pick đủ 100%!');
+  async function pickNextPendingCustomer() {
+    const held = getMyCurrentlyHeldOrder();
+    if (held) {
+      playBeep('warn');
+      showBanner('error', '🔒 Bạn đang giữ đơn "' + held + '" (chưa đủ 100%). Hãy chia xong hoặc bấm "🔓 Trả đơn" rồi mới nhận đơn kế tiếp!');
       return;
     }
-    selectSoCustomerForPick(pending[0].customer);
-    showBanner('ok', '➡️ Đã chuyển sang khách: ' + pending[0].customer);
+    const locksMap = getEffectiveOrderLocksMap();
+    const custList = buildSoCustomerSummaryList();
+    const activeNorm = cleanCustomerBarcode(activeCustomerBarcode).toLowerCase();
+    const pending = custList.filter(function (c) {
+      if (c.isAllDone || c.customerNorm === activeNorm) return false;
+      const lk = locksMap[c.customerNorm];
+      if (lk && !lk.isMine) return false;
+      return true;
+    });
+    if (pending.length === 0) {
+      showBanner('ok', '🎉 Không còn đơn trống nào! Tất cả đơn còn lại đã xong hoặc đang có người khác chia.');
+      return;
+    }
+    await selectSoCustomerForPick(pending[0].customer);
   }
 
   function renderPlanProgressStripUI(latestRec) {
@@ -5970,11 +6464,12 @@
     scanFlowMode = (mode === 'prod_only') ? 'prod_only' : 'cust_prod';
     try { localStorage.setItem(STORAGE_SCAN_FLOW_MODE, scanFlowMode); } catch (e) {}
     applyScanFlowModeUI(true);
+    renderPickerIdentityBarUI();
     renderSoPickChecklistUI();
     renderScanLists();
   }
 
-  // Xử lý thông minh khi scan Tên khách (Lần đầu: giữ khách xuyên suốt | Scan lại cùng tên khách: đánh dấu chốt sau SP cuối | Scan khách mới: đổi sang khách mới)
+  // Xử lý thông minh khi scan Tên khách (Có kiểm soát khóa 1 người 1 đơn & ngăn chồng chéo!)
   function applyCustomerScanSmart(rawCustCode) {
     const clean = cleanCustomerBarcode(rawCustCode);
     if (!clean) return { action: 'empty', code: '' };
@@ -5986,8 +6481,18 @@
       if (p2a) p2a.focus();
       return { action: 'closing', code: activeCustomerBarcode };
     }
+    const lockCheck = checkOrderLockConflict(clean);
+    if (!lockCheck.ok) {
+      playBeep('error');
+      vibrateDevice([160, 60, 160]);
+      showBanner('error', lockCheck.message);
+      return { action: 'blocked', code: '', message: lockCheck.message };
+    }
     closingCustomerOnNextProduct = false;
     setActiveCustomerBarcode(clean, true);
+    if (isCustomerInSoPlans(clean) && !isCustomerPlanAllDone(clean)) {
+      claimOrderLockOnServer(clean);
+    }
     const p2b = document.getElementById('pdaProductInput');
     if (p2b) p2b.focus();
     return { action: 'set', code: clean };
@@ -6303,7 +6808,7 @@
       nsx: nsxClean,
       hsd: hsdClean,
       rawBarcode: parsed.rawBarcode,
-      note: '',
+      note: buildPickerTagNote(''),
       edited: false
     };
 
@@ -6319,6 +6824,7 @@
 
     persistRecords();
     enqueueOp({ type: 'add', record: toSyncRecord(record) });
+    checkAndAutoReleaseCompletedOrder(activeCust);
     return { ok: true, record: record };
   }
 
@@ -7405,6 +7911,9 @@
         }
         persistPendingOps();
 
+        if (Array.isArray(res.orderLocks)) {
+          updateServerOrderLocks(res.orderLocks);
+        }
         // Nếu không còn mục Offline nào đang chờ và không còn tem đang đọc NSX/HSD ngầm, cập nhật ngay danh sách chuẩn thực tế từ Google Sheet!
         if (pendingOps.length === 0 && activeDateReadsCount === 0 && Array.isArray(res.records)) {
           applyAuthoritativeSheetRecords(res.records, false);
@@ -7510,6 +8019,9 @@
         updateCustomerPlansFromServer(data.customerPlans);
       } else {
         fetchCustomerPlansDirectlyFromSheet();
+      }
+      if (Array.isArray(data.orderLocks)) {
+        updateServerOrderLocks(data.orderLocks);
       }
       if (Array.isArray(data.records)) {
         applyAuthoritativeSheetRecords(data.records, Boolean(isManualClick));
@@ -7778,6 +8290,23 @@
     if (btnRefreshSoPlans) {
       btnRefreshSoPlans.addEventListener('click', function () {
         fetchCustomerPlansDirectlyFromSheet(true);
+        refreshOrderLocksFromServer(true);
+      });
+    }
+    const btnSetPickerName = document.getElementById('btnSetPickerName');
+    if (btnSetPickerName) {
+      btnSetPickerName.addEventListener('click', function () {
+        promptSetPickerName(false);
+      });
+    }
+    const btnReleaseMyOrder = document.getElementById('btnReleaseMyOrder');
+    if (btnReleaseMyOrder) {
+      btnReleaseMyOrder.addEventListener('click', async function () {
+        const held = getMyCurrentlyHeldOrder();
+        if (!held) return;
+        if (!confirm('Trả lại đơn "' + held + '" để nhận đơn khác? (Người khác sẽ có thể tiếp nhận chia tiếp đơn này)')) return;
+        await releaseOrderLockOnServer(held, false, true);
+        showBanner('ok', '🔓 Đã trả đơn "' + held + '" — Bạn có thể chọn nhận đơn mới!');
       });
     }
     const btnPickNextCustomer = document.getElementById('btnPickNextCustomer');
@@ -7841,6 +8370,10 @@
             return;
           }
           const clean = cleanCustomerBarcode(rawVal);
+          if (clean && (isCustomerInSoPlans(clean) || getMyCurrentlyHeldOrder())) {
+            selectSoCustomerForPick(clean);
+            return;
+          }
           setActiveCustomerBarcode(clean, true);
           playBeep('ok');
           const pdaProdInp = document.getElementById('pdaProductInput');
@@ -8356,6 +8889,7 @@
     pickNextCustomer: function () { pickNextPendingCustomer(); },
     openSoPicker: function () { renderSoPickerModal(); openModal('soPickerModal'); },
     reassignBlocked: function (altIdx) { reassignBlockedScanToCustomer(altIdx); },
+    forceUnlockOrder: function (custName) { forceUnlockOrderByManager(custName); },
     filterCustomer: function (custKey) {
       activeRecordCustomerFilter = custKey;
       renderScanLists();
