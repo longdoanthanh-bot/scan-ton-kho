@@ -2502,3 +2502,285 @@ html, body {
 .plan-progress-strip.state-over .plan-bar-fill {
   background: #fef08a;
 }
+
+/* ==================== PICK THEO SO (CHẾ ĐỘ A) & CHẶN CỨNG VƯỢT TRẦN v39 ==================== */
+.so-quick-bar {
+  display: flex;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.so-quick-btn {
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
+  color: #0f2942;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.so-quick-btn.primary {
+  flex: 1;
+  background: #e0f2fe;
+  border-color: #38bdf8;
+  color: #0c4a6e;
+  text-align: left;
+}
+
+.blocked-scan-box {
+  margin-top: 8px;
+  border-radius: 10px;
+  padding: 10px 11px;
+  background: #fef2f2;
+  border: 2px solid #dc2626;
+  color: #991b1b;
+  box-shadow: 0 3px 10px rgba(220, 38, 38, 0.16);
+}
+
+.blocked-scan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 900;
+  font-size: 13px;
+  color: #b91c1c;
+  margin-bottom: 5px;
+}
+
+.blocked-close-btn {
+  border: 1px solid #fca5a5;
+  background: #ffffff;
+  color: #991b1b;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.blocked-scan-detail {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #7f1d1d;
+  font-weight: 700;
+}
+
+.blocked-reassign-wrap {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed #fca5a5;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.blocked-reassign-lbl {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #0f2942;
+}
+
+.blocked-reassign-btn {
+  border: 1.5px solid #16a34a;
+  background: #dcfce7;
+  color: #14532d;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  font-weight: 800;
+  text-align: left;
+  cursor: pointer;
+}
+
+.so-pick-card {
+  margin-top: 10px;
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 12px;
+  padding: 11px 12px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+
+.so-pick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.so-pick-title {
+  font-size: 13.5px;
+  font-weight: 900;
+  color: #0f2942;
+}
+
+.so-pick-sub {
+  font-size: 12px;
+  color: #475569;
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+.so-next-cust-btn {
+  flex-shrink: 0;
+  border: none;
+  background: #0284c7;
+  color: #ffffff;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.so-complete-banner {
+  background: #dcfce7;
+  border: 1.5px solid #22c55e;
+  color: #14532d;
+  border-radius: 9px;
+  padding: 9px 10px;
+  font-size: 12.5px;
+  font-weight: 800;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.so-pick-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.so-sku-row {
+  border: 1.5px solid #e2e8f0;
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: #f8fafc;
+}
+
+.so-sku-row.is-done {
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.so-sku-row.is-active {
+  border-color: #0284c7;
+  background: #eff6ff;
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.16);
+}
+
+.so-sku-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.so-sku-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.so-sku-code {
+  font-size: 11.5px;
+  font-family: monospace;
+  color: #475569;
+  font-weight: 700;
+}
+
+.so-sku-nums {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.so-sku-limit {
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #b45309;
+  background: #fef3c7;
+  border-radius: 6px;
+  padding: 3px 7px;
+  display: inline-block;
+}
+
+.so-sku-limit.done {
+  color: #15803d;
+  background: #dcfce7;
+}
+
+.so-cust-quick-item {
+  width: 100%;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  border-radius: 9px;
+  padding: 9px 10px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.so-cust-quick-item.is-done {
+  background: #f0fdf4;
+  border-color: #86efac;
+}
+
+.so-cust-quick-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f2942;
+}
+
+.so-cust-quick-meta {
+  font-size: 11.5px;
+  color: #475569;
+  margin-top: 2px;
+}
+
+.so-picker-filter-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.so-pf-btn {
+  flex: 1;
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.so-pf-btn.active {
+  background: #0f2942;
+  color: #ffffff;
+  border-color: #0f2942;
+}
+
+.so-picker-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-right: 2px;
+}

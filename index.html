@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./icon-192.svg">
   <link rel="apple-touch-icon" href="./icon-192.svg">
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=38">
+  <link rel="stylesheet" href="./styles.css?v=39">
 </head>
 <body>
 
@@ -54,6 +54,10 @@
             <button type="button" id="btnScanCustomerBarcode" class="two-box-cam-btn" title="Bấm mở máy ảnh quét tên khách">📷</button>
             <button type="button" id="btnSaveCustomerInput" style="display:none;"></button>
             <button type="button" id="btnNextCustomer" style="display:none;"></button>
+          </div>
+          <div id="soQuickBar" class="so-quick-bar">
+            <button type="button" id="btnOpenSoPicker" class="so-quick-btn primary">📋 Chọn khách SO <span id="soPickerBadge">(0)</span></button>
+            <button type="button" id="btnRefreshSoPlans" class="so-quick-btn" title="Tải lại danh sách SO mới nhất từ Google Sheet">🔄 Tải SO</button>
           </div>
 
           <div id="customerQuickPills" style="display:none !important;"></div>
@@ -108,6 +112,15 @@
               <button type="button" id="btnUndoOverPlan" class="plan-undo-btn" style="display:none;">🗑️ Hủy túi vừa quét</button>
             </div>
             <div class="plan-bar-track"><div id="planBarFill" class="plan-bar-fill"></div></div>
+          </div>
+          <!-- Khung CHẶN CỨNG KHÔNG LƯU khi vượt trần hoặc sai mã hàng -->
+          <div id="blockedScanBox" class="blocked-scan-box" style="display:none;" role="alert">
+            <div class="blocked-scan-head">
+              <span id="blockedScanTitle">🚫 CHẶN LƯU — VƯỢT TRẦN CHO PHÉP!</span>
+              <button type="button" id="btnCloseBlockedBox" class="blocked-close-btn">✕ Đóng</button>
+            </div>
+            <div id="blockedScanDetail" class="blocked-scan-detail"></div>
+            <div id="blockedReassignWrap" class="blocked-reassign-wrap" style="display:none;"></div>
           </div>
         </section>
 
@@ -229,8 +242,19 @@
       </div>
     </section>
 
-    <!-- ==================== TAB 1: MÀN HÌNH SCAN TRỐNG THOÁNG (DANH SÁCH ĐÃ DỒN SANG TAB ĐÃ QUÉT) ==================== -->
+    <!-- ==================== TAB 1: MÀN HÌNH SCAN + BẢNG CHECKLIST PICK THEO SO (CHẾ ĐỘ A) ==================== -->
     <div id="tabScan" class="tab-view active">
+      <section id="soPickChecklistCard" class="so-pick-card" style="display:none;">
+        <div class="so-pick-head">
+          <div>
+            <div id="soPickTitle" class="so-pick-title">📋 Danh sách cần pick theo SO</div>
+            <div id="soPickSub" class="so-pick-sub">—</div>
+          </div>
+          <button type="button" id="btnPickNextCustomer" class="so-next-cust-btn" style="display:none;">➡️ Khách kế</button>
+        </div>
+        <div id="soPickCompleteBanner" class="so-complete-banner" style="display:none;"></div>
+        <div id="soPickBody" class="so-pick-body"></div>
+      </section>
       <div style="display:none;">
         <button type="button" id="btnQuickPullSheet"></button>
         <button type="button" id="btnQuickClearSession"></button>
@@ -322,7 +346,7 @@
         <div class="settings-hero-top">
           <div>
             <div class="brand-title">📦 QUÉT TỒN KHO TEM MÃ VẠCH</div>
-            <div class="brand-sub">Bản v38 Tự Động Đọc Kế Hoạch Khách Trực Tiếp Từ Google Sheet</div>
+            <div class="brand-sub">Bản v39 — Pick Theo Đơn SO &amp; Chặn Vượt Trần (+0,5 Kg mặc định)</div>
           </div>
           <button type="button" id="btnOpenSheetModal" class="sync-pill" title="Cài đặt hoặc đồng bộ Google Sheet">
             <span id="syncStatusDot" class="sync-dot"></span>
@@ -528,10 +552,27 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL CHỌN NHANH KHÁCH HÀNG / ĐƠN SO (CHẾ ĐỘ A) ==================== -->
+  <div id="soPickerModal" class="modal-backdrop">
+    <div class="modal-box" style="max-height:85vh;display:flex;flex-direction:column;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h3 class="modal-title" style="margin:0;">📋 Chọn Khách Hàng / Đơn SO Cần Pick</h3>
+        <button type="button" class="btn btn-outline" style="padding:5px 9px;font-size:12px;" onclick="window.AppActions.closeModal('soPickerModal')">✕</button>
+      </div>
+      <input type="search" id="soPickerSearchInput" class="search-input" style="margin-bottom:8px;" placeholder="🔍 Tìm tên khách, mã SO hoặc mã hàng...">
+      <div class="so-picker-filter-row" id="soPickerFilterRow">
+        <button type="button" class="so-pf-btn active" data-so-filter="pending">⏳ Chưa xong</button>
+        <button type="button" class="so-pf-btn" data-so-filter="done">✅ Đã đủ</button>
+        <button type="button" class="so-pf-btn" data-so-filter="all">📦 Tất cả</button>
+      </div>
+      <div id="soPickerList" class="so-picker-list"></div>
+    </div>
+  </div>
+
   <!-- Bộ giải mã mã vạch 1D siêu tốc nạp cục bộ (đã gỡ bỏ hoàn toàn OCR NSX/HSD cho nhẹ và nhanh tức thì) -->
   <script src="./vendor/zxing_wasm_reader.js?v=20"></script>
   <script src="./catalog.js?v=20"></script>
-  <script src="./apps_script_embed.js?v=38"></script>
-  <script src="./app.js?v=38"></script>
+  <script src="./apps_script_embed.js?v=39"></script>
+  <script src="./app.js?v=39"></script>
 </body>
 </html>

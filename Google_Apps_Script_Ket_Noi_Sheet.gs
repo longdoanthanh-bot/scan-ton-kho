@@ -352,7 +352,8 @@ function readCustomerPlans(ss) {
   if (!sh) return [];
   const lastRow = sh.getLastRow();
   if (lastRow <= 1) return [];
-  const values = sh.getRange(2, 1, lastRow - 1, 5).getDisplayValues();
+  const numCols = Math.min(8, Math.max(5, sh.getLastColumn()));
+  const values = sh.getRange(2, 1, lastRow - 1, numCols).getDisplayValues();
   const plans = [];
   for (let i = 0; i < values.length; i++) {
     const row = values[i];
@@ -361,6 +362,9 @@ function readCustomerPlans(ss) {
     const targetKg = parseFloat(String(row[2] || '').replace(/,/g, '').trim());
     const rawPct = String(row[3] || '').replace(/[% ,]/g, '').trim();
     const rawExtraKg = String(row[4] || '').replace(/,/g, '').trim();
+    const soNumber = numCols >= 6 ? String(row[5] || '').trim() : '';
+    const productName = numCols >= 7 ? String(row[6] || '').trim() : '';
+    const deliverySlot = numCols >= 8 ? String(row[7] || '').trim() : '';
     if (!customer || isNaN(targetKg) || targetKg <= 0) continue;
     const allowOverPct = rawPct !== '' && !isNaN(parseFloat(rawPct)) ? Math.max(0, parseFloat(rawPct)) : null;
     const allowOverKg = rawExtraKg !== '' && !isNaN(parseFloat(rawExtraKg)) ? Math.max(0, parseFloat(rawExtraKg)) : null;
@@ -369,7 +373,10 @@ function readCustomerPlans(ss) {
       productCode: productCode,
       targetKg: Math.round(targetKg * 1000) / 1000,
       allowOverPct: allowOverPct,
-      allowOverKg: allowOverKg
+      allowOverKg: allowOverKg,
+      soNumber: soNumber,
+      productName: productName,
+      deliverySlot: deliverySlot
     });
   }
   return plans;
