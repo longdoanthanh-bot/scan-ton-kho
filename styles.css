@@ -2886,3 +2886,40 @@ html, body {
   cursor: pointer;
   flex-shrink: 0;
 }
+
+/* ==================== PHÂN QUYỀN TỔ TRƯỞNG v41 ==================== */
+.sup-mode-btn {
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.sup-mode-btn.is-sup {
+  border-color: #d97706;
+  background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+  color: #78350f;
+  box-shadow: 0 2px 6px rgba(217, 119, 6, 0.22);
+}
+
+.scan-owner-lock-tag {
+  display: inline-block;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.btn-sup-locked {
+  opacity: 0.72;
+  background: #94a3b8 !important;
+  border-color: #94a3b8 !important;
+  color: #ffffff !important;
+}

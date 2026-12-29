@@ -86,16 +86,19 @@
   let serverOrderLocks = [];
   let serverSupportsOrderLock = false;
   let lockPollTimer = null;
+  let supervisorMode = false;
+  let supervisorPinSession = '';
 
   const DEFAULT_PLAN_OVER_GRAMS = 500;
   const ORDER_LOCK_TTL_MS = 30 * 60 * 1000;
-  const APP_CACHE_VERSION = 'scan-ton-kho-v40';
+  const APP_CACHE_VERSION = 'scan-ton-kho-v41';
   const STORAGE_APP_VERSION = 'scan_ton_app_ver_v1';
   const STORAGE_SCAN_FLOW_MODE = 'scan_ton_flow_mode_v1';
   const STORAGE_CUSTOMER_PLANS = 'scan_ton_customer_plans_v1';
   const STORAGE_PICKER_NAME = 'scan_ton_picker_name_v1';
   const STORAGE_DEVICE_ID = 'scan_ton_device_id_v1';
   const STORAGE_MY_LOCKED_ORDER = 'scan_ton_my_locked_order_v1';
+  const SESSION_SUPERVISOR_PIN = 'scan_ton_sup_pin_sess_v1';
 
   // 1-Tap Still-Photo Camera, ImageCapture, Batch Upload & Offline OCR state
   let wasmReadyPromise = null;
@@ -3221,9 +3224,112 @@
       }
       pickerName = cleanCustomerBarcode(localStorage.getItem(STORAGE_PICKER_NAME) || '');
       myLockedCustomer = cleanCustomerBarcode(localStorage.getItem(STORAGE_MY_LOCKED_ORDER) || '');
+      supervisorPinSession = String(sessionStorage.getItem(SESSION_SUPERVISOR_PIN) || '').trim();
+      supervisorMode = Boolean(supervisorPinSession);
     } catch (e) {
       deviceId = deviceId || ('dev_' + Date.now().toString(36));
     }
+  }
+
+  function openSupervisorLoginModal(customHint) {
+    const errEl = document.getElementById('supervisorModalErr');
+    const pinInp = document.getElementById('supervisorPinInput');
+    if (pinInp) {
+      pinInp.type = 'password';
+      pinInp.value = '';
+    }
+    if (errEl) {
+      if (customHint) {
+        errEl.style.display = 'block';
+        errEl.textContent = customHint;
+      } else {
+        errEl.style.display = 'none';
+        errEl.textContent = '';
+      }
+    }
+    openModal('supervisorModal');
+    setTimeout(function () {
+      if (pinInp) pinInp.focus();
+    }, 80);
+  }
+
+  async function submitSupervisorLogin() {
+    const pinInp = document.getElementById('supervisorPinInput');
+    const errEl = document.getElementById('supervisorModalErr');
+    const btn = document.getElementById('btnConfirmSupervisorLogin');
+    const pin = String((pinInp && pinInp.value) || '').trim();
+    if (!pin) {
+      if (errEl) {
+        errEl.style.display = 'block';
+        errEl.textContent = 'Vui lòng nhập mật khẩu Tổ trưởng!';
+      }
+      return;
+    }
+    if (!settings.sheetWebAppUrl || !navigator.onLine) {
+      if (errEl) {
+        errEl.style.display = 'block';
+        errEl.textContent = 'Cần có mạng Internet để xác thực mật khẩu Tổ trưởng với Google Sheet!';
+      }
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const res = await postToGoogleSheet({
+        action: 'verify_supervisor',
+        supervisorPin: pin
+      });
+      if (res && res.ok) {
+        supervisorPinSession = pin;
+        supervisorMode = true;
+        try { sessionStorage.setItem(SESSION_SUPERVISOR_PIN, pin); } catch (e) {}
+        closeModal('supervisorModal');
+        renderAll(false);
+        playBeep('ok');
+        vibrateDevice([40]);
+        showBanner('ok', '👑 Đã bật quyền TỔ TRƯỞNG! Bạn có toàn quyền mở khóa đơn, sửa/xóa dòng và xóa phiên.');
+      } else {
+        playBeep('error');
+        if (errEl) {
+          errEl.style.display = 'block';
+          const rawErr = (res && res.error) ? String(res.error) : 'Mật khẩu Tổ trưởng chưa đúng!';
+          errEl.textContent = rawErr.indexOf('Hành động không hợp lệ') !== -1
+            ? 'Vui lòng cập nhật lại mã Apps Script bản v17 trên Google Sheet để kích hoạt đăng nhập Tổ trưởng!'
+            : rawErr;
+        }
+      }
+    } catch (e) {
+      if (errEl) {
+        errEl.style.display = 'block';
+        errEl.textContent = 'Không kết nối được máy chủ Google Sheet để xác thực!';
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function logoutSupervisorMode() {
+    if (!confirm('Thoát chế độ Tổ trưởng để quay lại quyền Nhân viên bình thường?')) return;
+    supervisorMode = false;
+    supervisorPinSession = '';
+    try { sessionStorage.removeItem(SESSION_SUPERVISOR_PIN); } catch (e) {}
+    renderAll(false);
+    showBanner('ok', 'Đã thoát chế độ Tổ trưởng (trở về quyền Nhân viên).');
+  }
+
+  function canCurrentUserModifyRecord(rec) {
+    if (supervisorMode) return true;
+    if (!rec) return false;
+    const tag = parsePickerTagFromNote(rec.note);
+    if (tag && tag.deviceId) {
+      return tag.deviceId === deviceId;
+    }
+    return false;
+  }
+
+  function getRecordOwnerLabel(rec) {
+    if (!rec) return 'Người khác';
+    const tag = parsePickerTagFromNote(rec.note);
+    return (tag && tag.pickerName) ? tag.pickerName : 'Người khác';
   }
 
   function saveMyLockedCustomerLocal(custName) {
@@ -3499,13 +3605,22 @@
         const res = await postToGoogleSheet({
           action: forceAll ? 'force_release_order' : 'release_order',
           customer: target,
-          deviceId: deviceId
+          deviceId: deviceId,
+          supervisorPin: supervisorMode ? supervisorPinSession : ''
         });
+        if (res && !res.ok && res.reason === 'unauthorized') {
+          playBeep('error');
+          showBanner('error', res.error || '🔒 Chỉ Tổ trưởng mới được mở khóa đơn của người khác!');
+          refreshOrderLocksFromServer(true);
+          return false;
+        }
         if (res && Array.isArray(res.orderLocks)) {
           updateServerOrderLocks(res.orderLocks);
         }
+        return Boolean(!res || res.ok);
       } catch (e) {}
     }
+    return true;
   }
 
   async function refreshOrderLocksFromServer(silent) {
@@ -3564,6 +3679,23 @@
     if (nameEl) {
       nameEl.textContent = pickerName || 'Đặt tên người chia';
     }
+    const supBtn = document.getElementById('btnSupervisorMode');
+    if (supBtn) {
+      supBtn.classList.toggle('is-sup', Boolean(supervisorMode));
+      supBtn.textContent = supervisorMode ? '👑 TỔ TRƯỞNG (Thoát)' : '🛡️ Tổ trưởng';
+    }
+    const clr1 = document.getElementById('btnClearSession');
+    if (clr1) {
+      clr1.classList.toggle('btn-sup-locked', !supervisorMode);
+      clr1.textContent = supervisorMode ? '🧹 Xóa làm phiên mới' : '🔒 Xóa phiên (Tổ trưởng)';
+    }
+    const clr2 = document.getElementById('btnSettingsClearSession');
+    if (clr2) {
+      clr2.classList.toggle('btn-sup-locked', !supervisorMode);
+      clr2.textContent = supervisorMode
+        ? '🧹 Xóa trắng toàn bộ phiên hiện tại để kiểm tồn đợt mới từ 0'
+        : '🔒 Xóa trắng phiên hiện tại (Chỉ Tổ trưởng mới được bấm)';
+    }
     const held = getMyCurrentlyHeldOrder();
     if (badgeEl && relBtn) {
       if (held) {
@@ -3579,6 +3711,11 @@
   }
 
   async function forceUnlockOrderByManager(customerName) {
+    if (!supervisorMode) {
+      playBeep('warn');
+      openSupervisorLoginModal('🔒 Chỉ Tổ trưởng mới được mở khóa đơn của người khác. Vui lòng nhập mật khẩu Tổ trưởng:');
+      return;
+    }
     const clean = cleanCustomerBarcode(customerName);
     if (!clean) return;
     const lk = getLockInfoForCustomer(clean);
@@ -3586,8 +3723,10 @@
     if (!confirm('MỞ KHÓA KHẨN CẤP đơn "' + clean + '" đang giữ bởi ' + holder + '?\nChỉ bấm OK nếu máy kia bị tắt/hết pin hoặc đổi người chia!')) {
       return;
     }
-    await releaseOrderLockOnServer(clean, true, false);
-    showBanner('ok', '🔓 Đã mở khóa khẩn cấp đơn "' + clean + '"!');
+    const ok = await releaseOrderLockOnServer(clean, true, false);
+    if (ok) {
+      showBanner('ok', '🔓 Đã mở khóa khẩn cấp đơn "' + clean + '"!');
+    }
   }
 
   function updateCustomerPlansFromServer(plansArr) {
@@ -4218,7 +4357,9 @@
           ? '<div class="so-lock-tag other">🔒 Đang chia bởi: ' + escapeHtml(lk.pickerName) + '</div>'
           : (isMine ? '<div class="so-lock-tag mine">🟢 BẠN ĐANG GIỮ ĐƠN NÀY</div>' : '');
         const rightHtml = isOther
-          ? '<span class="so-force-unlock-btn" onclick="event.stopPropagation();window.AppActions.forceUnlockOrder(\'' + safeCust + '\')">🔑 Mở khóa</span>'
+          ? (supervisorMode
+            ? '<span class="so-force-unlock-btn" onclick="event.stopPropagation();window.AppActions.forceUnlockOrder(\'' + safeCust + '\')">🔑 Mở khóa</span>'
+            : '<span style="font-weight:800;color:#c2410c;font-size:11.5px;">🔒 Đang khóa</span>')
           : '<span style="font-weight:800;color:#0284c7;font-size:12px;">' + (isMine ? 'Tiếp tục →' : 'Nhận đơn →') + '</span>';
         return '<button type="button" class="' + cls + '" onclick="window.AppActions.selectSoCustomer(\'' + safeCust + '\')">' +
           '<div>' +
@@ -4266,7 +4407,9 @@
         ? '<div class="so-lock-tag other">🔒 Đang chia bởi: ' + escapeHtml(lk.pickerName) + '</div>'
         : (isMine ? '<div class="so-lock-tag mine">🟢 BẠN ĐANG GIỮ</div>' : '');
       const rightHtml = isOther
-        ? '<span class="so-force-unlock-btn" onclick="event.stopPropagation();window.AppActions.forceUnlockOrder(\'' + safeCust + '\')">🔑 Mở</span>'
+        ? (supervisorMode
+          ? '<span class="so-force-unlock-btn" onclick="event.stopPropagation();window.AppActions.forceUnlockOrder(\'' + safeCust + '\')">🔑 Mở</span>'
+          : '<span style="font-weight:800;color:#c2410c;font-size:11.5px;">🔒 Khóa</span>')
         : '<span style="font-weight:800;color:#0284c7;font-size:12px;">' + (isMine ? 'Tiếp tục' : 'Nhận đơn') + '</span>';
       return '<button type="button" class="' + cls + '" onclick="window.AppActions.selectSoCustomer(\'' + safeCust + '\')">' +
         '<div>' +
@@ -4507,12 +4650,17 @@
     document.getElementById('latestBarcode').textContent =
       'Mã vạch: ' + (latest.rawBarcode || 'Nhập thủ công') + (latest.note ? ' • ' + latest.note : '');
 
-    document.getElementById('btnEditLatest').onclick = function () {
-      openEditModal(latest.id);
-    };
-    document.getElementById('btnDeleteLatest').onclick = function () {
-      confirmDeleteRecord(latest.id);
-    };
+    const canModLatest = canCurrentUserModifyRecord(latest);
+    const btnEditLatest = document.getElementById('btnEditLatest');
+    const btnDelLatest = document.getElementById('btnDeleteLatest');
+    if (btnEditLatest) {
+      btnEditLatest.style.display = canModLatest ? 'inline-flex' : 'none';
+      btnEditLatest.onclick = function () { openEditModal(latest.id); };
+    }
+    if (btnDelLatest) {
+      btnDelLatest.style.display = canModLatest ? 'inline-flex' : 'none';
+      btnDelLatest.onclick = function () { confirmDeleteRecord(latest.id); };
+    }
     const btnScanDates = document.getElementById('btnScanDatesLatest');
     if (btnScanDates) {
       btnScanDates.onclick = function () {
@@ -4749,6 +4897,11 @@
       ? ('<span class="scan-dup-badge">⚠️ TRÙNG MÃ+KÝ (x' + dupInfoRow.count + ')</span>')
       : '';
     const lotLine = '<div>' + custBadge + dupRowBadge + '</div>';
+    const canModRow = canCurrentUserModifyRecord(r);
+    const actionsHtml = canModRow
+      ? ('<button type="button" class="icon-btn" onclick="window.AppActions.edit(\'' + r.id + '\')">✏️ Sửa</button>' +
+         '<button type="button" class="icon-btn del" onclick="window.AppActions.del(\'' + r.id + '\')">🗑️</button>')
+      : ('<span class="scan-owner-lock-tag">🔒 ' + escapeHtml(getRecordOwnerLabel(r)) + '</span>');
     return (
       '<div class="scan-row-card' + (r.edited ? ' edited' : '') + '">' +
         '<div class="scan-row-left">' +
@@ -4765,10 +4918,7 @@
         '</div>' +
         '<div class="scan-row-right">' +
           '<div class="scan-row-kg">' + formatKg(r.grams) + ' Kg</div>' +
-          '<div class="scan-row-actions">' +
-            '<button type="button" class="icon-btn" onclick="window.AppActions.edit(\'' + r.id + '\')">✏️ Sửa</button>' +
-            '<button type="button" class="icon-btn del" onclick="window.AppActions.del(\'' + r.id + '\')">🗑️</button>' +
-          '</div>' +
+          '<div class="scan-row-actions">' + actionsHtml + '</div>' +
         '</div>' +
       '</div>'
     );
@@ -5034,6 +5184,11 @@
     } else {
       const rec = records.find(function (r) { return r.id === recordId; });
       if (!rec) return;
+      if (!canCurrentUserModifyRecord(rec)) {
+        playBeep('error');
+        showBanner('error', '🔒 Chỉ Tổ trưởng mới được sửa/xóa dòng quét của người khác (' + getRecordOwnerLabel(rec) + ')!');
+        return;
+      }
       const custInp = document.getElementById('editCustomerInput');
       if (custInp) custInp.value = cleanCustomerBarcode(rec.customerBarcode);
       document.getElementById('editCodeInput').value = rec.productCode || '';
@@ -5112,7 +5267,7 @@
         nsx: cleanNsx,
         hsd: cleanHsd,
         rawBarcode: '',
-        note: note || 'Nhập thủ công',
+        note: buildPickerTagNote(note || 'Nhập thủ công'),
         edited: true
       };
       records.push(newRec);
@@ -5120,6 +5275,16 @@
     } else {
       const idx = records.findIndex(function (r) { return r.id === id; });
       if (idx === -1) return;
+      if (!canCurrentUserModifyRecord(records[idx])) {
+        playBeep('error');
+        alert('🔒 Chỉ Tổ trưởng mới được sửa dòng quét của người khác!');
+        return;
+      }
+      const prevTag = parsePickerTagFromNote(records[idx].note);
+      let nextNote = note || 'Đã chỉnh sửa';
+      if (prevTag && nextNote.indexOf('[NV:') === -1) {
+        nextNote = nextNote + ' [NV:' + prevTag.pickerName + '|ID:' + prevTag.deviceId + ']';
+      }
       delete readingDateRecordIds[id];
       records[idx].customerBarcode = cleanCust;
       records[idx].productCode = code;
@@ -5127,7 +5292,7 @@
       records[idx].grams = grams;
       records[idx].nsx = cleanNsx;
       records[idx].hsd = cleanHsd;
-      records[idx].note = note || 'Đã chỉnh sửa';
+      records[idx].note = nextNote;
       records[idx].edited = true;
       enqueueOp({ type: 'update', record: toSyncRecord(records[idx]) });
     }
@@ -5142,6 +5307,11 @@
   function confirmDeleteRecord(recordId) {
     const rec = records.find(function (r) { return r.id === recordId; });
     if (!rec) return;
+    if (!canCurrentUserModifyRecord(rec)) {
+      playBeep('error');
+      showBanner('error', '🔒 Chỉ Tổ trưởng mới được xóa dòng quét của người khác (' + getRecordOwnerLabel(rec) + ')!');
+      return;
+    }
     const label = (rec.productName || 'Mã ' + rec.productCode) + ' (' + formatKg(rec.grams) + ' Kg)';
     if (!confirm('Xóa dòng quét: ' + label + '?\nTổng số tem, số sản phẩm và số ký sẽ tự động trừ lại tương ứng.')) {
       return;
@@ -7897,7 +8067,9 @@
       const res = await postToGoogleSheet({
         action: 'sync_ops',
         ops: cleanWireBatch,
-        catalog: catalogArray
+        catalog: catalogArray,
+        deviceId: deviceId,
+        supervisorPin: supervisorMode ? supervisorPinSession : ''
       });
 
       if (res && res.ok) {
@@ -8052,7 +8224,9 @@
       const res = await postToGoogleSheet({
         action: 'replace_all',
         records: syncRecs,
-        catalog: catalogArray
+        catalog: catalogArray,
+        deviceId: deviceId,
+        supervisorPin: supervisorMode ? supervisorPinSession : ''
       });
       if (res && res.ok) {
         pendingOps = [];
@@ -8297,6 +8471,36 @@
     if (btnSetPickerName) {
       btnSetPickerName.addEventListener('click', function () {
         promptSetPickerName(false);
+      });
+    }
+    const btnSupervisorMode = document.getElementById('btnSupervisorMode');
+    if (btnSupervisorMode) {
+      btnSupervisorMode.addEventListener('click', function () {
+        if (supervisorMode) {
+          logoutSupervisorMode();
+        } else {
+          openSupervisorLoginModal('');
+        }
+      });
+    }
+    const btnConfirmSupervisorLogin = document.getElementById('btnConfirmSupervisorLogin');
+    if (btnConfirmSupervisorLogin) {
+      btnConfirmSupervisorLogin.addEventListener('click', submitSupervisorLogin);
+    }
+    const btnToggleSupPinVis = document.getElementById('btnToggleSupPinVis');
+    if (btnToggleSupPinVis) {
+      btnToggleSupPinVis.addEventListener('click', function () {
+        const inp = document.getElementById('supervisorPinInput');
+        if (inp) inp.type = (inp.type === 'password') ? 'text' : 'password';
+      });
+    }
+    const supPinInp = document.getElementById('supervisorPinInput');
+    if (supPinInp) {
+      supPinInp.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submitSupervisorLogin();
+        }
       });
     }
     const btnReleaseMyOrder = document.getElementById('btnReleaseMyOrder');
@@ -8809,6 +9013,11 @@
     document.getElementById('btnExportExcel2').addEventListener('click', exportCsvForExcel);
 
     function clearAllSessionRecords() {
+      if (!supervisorMode) {
+        playBeep('warn');
+        openSupervisorLoginModal('🔒 Chỉ Tổ trưởng mới được xóa trắng phiên làm mới. Nhập mật khẩu Tổ trưởng để tiếp tục:');
+        return;
+      }
       if (records.length === 0) {
         showBanner('warn', 'Danh sách hiện đang trống (0 tem)!');
         return;

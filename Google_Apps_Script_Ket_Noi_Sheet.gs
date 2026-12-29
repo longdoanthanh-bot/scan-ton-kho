@@ -16,9 +16,10 @@ const SHEET_TONG_HOP = 'Tong_Hop_Moi';
 const SHEET_DANH_MUC = 'Danh_Muc_SP';
 const SHEET_KE_HOACH = 'Ke_Hoach_Khach';
 const SHEET_KHOA_DON = 'Khoa_Chia_Don';
+const SHEET_CAU_HINH = 'Cau_Hinh_Quyen';
 const LOCK_TTL_MS = 30 * 60 * 1000; // Tự giải phóng sau 30 phút không hoạt động
 const APP_ONLINE_URL = 'https://longdoanthanh-bot.github.io/scan-ton-kho/';
-const SCRIPT_VERSION = 'v16_order_lock';
+const SCRIPT_VERSION = 'v17_supervisor_auth';
 
 function getTargetSpreadsheet() {
   try {
@@ -204,6 +205,10 @@ function doPost(e) {
       });
     }
 
+    if (action === 'verify_supervisor') {
+      return jsonResponse(handleVerifySupervisor(ss, payload));
+    }
+
     if (action === 'claim_order') {
       const resClaim = handleClaimOrderLock(ss, payload);
       return jsonResponse(resClaim);
@@ -215,6 +220,13 @@ function doPost(e) {
     }
 
     if (action === 'force_release_order') {
+      if (!isSupervisorAuthorized(ss, payload)) {
+        return jsonResponse({
+          ok: false,
+          reason: 'unauthorized',
+          error: '🔒 Chỉ Tổ trưởng (đúng mật khẩu) mới được mở khóa đơn của người khác!'
+        });
+      }
       const resForce = handleReleaseOrderLock(ss, payload, true);
       return jsonResponse(resForce);
     }
@@ -230,6 +242,14 @@ function doPost(e) {
     }
 
     if (action === 'replace_all' && Array.isArray(payload.records)) {
+      const isSupReplace = isSupervisorAuthorized(ss, payload);
+      if (payload.records.length === 0 && readAllScanRecords(ss).length > 0 && !isSupReplace) {
+        return jsonResponse({
+          ok: false,
+          reason: 'unauthorized',
+          error: '🔒 Chỉ Tổ trưởng mới được xóa trắng toàn bộ phiên quét!'
+        });
+      }
       writeAllScanRecords(ss, payload.records);
       if (Array.isArray(payload.catalog) && payload.catalog.length > 0) {
         const shCat = ss.getSheetByName(SHEET_DANH_MUC);
@@ -249,7 +269,17 @@ function doPost(e) {
     }
 
     if (action === 'sync_ops' && Array.isArray(payload.ops)) {
-      applyOperations(ss, payload.ops);
+      const isSupSync = isSupervisorAuthorized(ss, payload);
+      const callerDevId = String(payload.deviceId || '').trim();
+      const hasClearOp = payload.ops.some(function (op) { return op && op.type === 'clear_all'; });
+      if (hasClearOp && !isSupSync) {
+        return jsonResponse({
+          ok: false,
+          reason: 'unauthorized',
+          error: '🔒 Chỉ Tổ trưởng (đúng mật khẩu) mới được xóa trắng phiên làm mới!'
+        });
+      }
+      applyOperations(ss, payload.ops, callerDevId, isSupSync);
       if (Array.isArray(payload.catalog) && payload.catalog.length > 0) {
         const shCat = ss.getSheetByName(SHEET_DANH_MUC);
         if (shCat.getLastRow() <= 1) writeCatalogRecords(ss, payload.catalog);
@@ -379,6 +409,25 @@ function ensureSheetsExist(ss) {
     shLock.setColumnWidth(6, 120);
   }
 
+  let shCfg = ss.getSheetByName(SHEET_CAU_HINH);
+  if (!shCfg) shCfg = ss.insertSheet(SHEET_CAU_HINH);
+  if (shCfg.getLastRow() === 0) {
+    shCfg.getRange(1, 1, 1, 3).setValues([[
+      'Hạng mục',
+      'Giá trị',
+      'Ghi chú'
+    ]]).setBackground('#1B365D').setFontColor('#FFFFFF').setFontWeight('bold').setHorizontalAlignment('center');
+    shCfg.getRange(2, 1, 1, 3).setValues([[
+      'Mat_Khau_To_Truong',
+      '',
+      'Nhập mật khẩu Tổ trưởng vào ô B2 (có thể đổi bất cứ lúc nào trên Sheet)'
+    ]]);
+    shCfg.setFrozenRows(1);
+    shCfg.setColumnWidth(1, 210);
+    shCfg.setColumnWidth(2, 180);
+    shCfg.setColumnWidth(3, 420);
+  }
+
   if (shDetail.getLastRow() === 0) {
     formatDetailHeader(shDetail);
   } else {
@@ -399,6 +448,48 @@ function ensureSheetsExist(ss) {
       rebuildTotalsAndSummaryInternal(ss);
     }
   }
+}
+
+function getSupervisorPasswordFromSheet(ss) {
+  const sh = ss.getSheetByName(SHEET_CAU_HINH);
+  if (!sh || sh.getLastRow() < 2) return '';
+  return String(sh.getRange(2, 2).getDisplayValue() || '').trim();
+}
+
+function isSupervisorAuthorized(ss, payload) {
+  const expected = getSupervisorPasswordFromSheet(ss);
+  if (!expected) return false;
+  const given = String((payload && payload.supervisorPin) || '').trim();
+  return given !== '' && given === expected;
+}
+
+function handleVerifySupervisor(ss, payload) {
+  const expected = getSupervisorPasswordFromSheet(ss);
+  if (!expected) {
+    return {
+      ok: false,
+      reason: 'pin_not_configured',
+      error: 'Chưa thiết lập Mật khẩu Tổ trưởng tại trang Cau_Hinh_Quyen (ô B2) trên Google Sheet!'
+    };
+  }
+  const given = String((payload && payload.supervisorPin) || '').trim();
+  if (!given || given !== expected) {
+    return {
+      ok: false,
+      reason: 'invalid_pin',
+      error: 'Mật khẩu Tổ trưởng không đúng. Vui lòng thử lại!'
+    };
+  }
+  return {
+    ok: true,
+    version: SCRIPT_VERSION,
+    message: 'Xác thực quyền Tổ trưởng thành công!'
+  };
+}
+
+function extractDeviceIdFromNote(noteStr) {
+  const m = /\[NV:[^|\]]+\|ID:([^\]]+)\]/.exec(String(noteStr || ''));
+  return m ? String(m[1] || '').trim() : '';
 }
 
 function readActiveOrderLocks(ss) {
@@ -738,7 +829,7 @@ function evaluateShelfLifeStatus(hsdStr, todayUtc) {
   };
 }
 
-function applyOperations(ss, ops) {
+function applyOperations(ss, ops, callerDeviceId, isSupervisor) {
   const existing = readAllScanRecords(ss);
   const mapById = {};
   const orderedIds = [];
@@ -754,13 +845,19 @@ function applyOperations(ss, ops) {
     if (!op || !op.type) continue;
 
     if (op.type === 'clear_all') {
+      if (!isSupervisor) continue;
       orderedIds.length = 0;
       for (const k in mapById) delete mapById[k];
       continue;
     }
 
     if (op.type === 'delete' && op.id) {
-      if (mapById[op.id]) {
+      const targetRec = mapById[op.id];
+      if (targetRec) {
+        const ownerDev = extractDeviceIdFromNote(targetRec.note);
+        if (!isSupervisor && ownerDev && callerDeviceId && ownerDev !== callerDeviceId) {
+          continue;
+        }
         delete mapById[op.id];
         const idx = orderedIds.indexOf(op.id);
         if (idx >= 0) orderedIds.splice(idx, 1);
@@ -774,6 +871,12 @@ function applyOperations(ss, ops) {
       // Nếu là thao tác 'update' trên dòng đã bị người dùng xóa trực tiếp trên Google Sheet -> tôn trọng quyết định xóa trên Sheet, không tự hồi sinh!
       if (op.type === 'update' && !prev) {
         continue;
+      }
+      if (op.type === 'update' && prev) {
+        const prevOwner = extractDeviceIdFromNote(prev.note);
+        if (!isSupervisor && prevOwner && callerDeviceId && prevOwner !== callerDeviceId) {
+          continue;
+        }
       }
       const grams = Math.round(Number(r.grams !== undefined ? r.grams : Math.round(Number(r.weightKg) * 1000)));
       const incomingCust = (r.customerBarcode !== undefined)
